@@ -44,4 +44,17 @@ class NikonRemoteTest {
         val bad = ScriptedTransport { PtpResult(ResponseCode.GENERAL_ERROR) }
         assertFalse(NikonCamera(PtpSession(bad)).autofocus())
     }
+
+    @Test fun liveViewFrameStripsHeader() {
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 1, 2, 0xFF.toByte(), 0xD9.toByte())
+        val framed = byteArrayOf(9, 9, 9, 0) + jpeg + byteArrayOf(0, 0)
+        assertTrue(jpeg.contentEquals(LiveViewFrame.jpeg(framed)))
+        assertEquals(null, LiveViewFrame.jpeg(byteArrayOf(1, 2, 3, 4)))
+    }
+
+    @Test fun startLiveViewWaitsForReady() = runTest {
+        val t = ScriptedTransport { PtpResult(ResponseCode.OK) }
+        NikonCamera(PtpSession(t)).startLiveView()
+        assertEquals(listOf(OpCode.NIKON_START_LIVE_VIEW, OpCode.NIKON_DEVICE_READY), t.ops.map { it.code })
+    }
 }

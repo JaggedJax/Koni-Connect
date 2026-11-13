@@ -384,6 +384,8 @@ Over Wi-Fi expect roughly 5–15 fps. Don't queue frames; always fetch → decod
 support capture directly. Try direct capture, and on `DEVICE_BUSY`/error, end live view,
 capture, restart.
 
+Implemented in `NikonCamera` (`startLiveView` waits for DeviceReady, `getLiveViewFrame`, `changeAfArea`), `LiveViewFrame` (strips the Nikon header by locating the JPEG) and `RemoteViewModel`/`RemoteScreen` (frame loop on `Dispatchers.Default` decoding into two reusable bitmaps, tap to focus via ChangeAfArea + AfDrive, capture falls back to stop → shoot → restart, live view stops on ON_STOP/leaving the screen). Not done: focus-area overlay from the header; AF coordinate space and header size are unverified. Not yet tried on a device.
+
 **Done when:** a live preview shows on the phone and you can tap to shoot.
 
 ---

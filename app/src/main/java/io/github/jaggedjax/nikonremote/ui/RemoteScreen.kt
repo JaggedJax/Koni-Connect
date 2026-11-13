@@ -2,7 +2,14 @@ package io.github.jaggedjax.nikonremote.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -47,6 +54,16 @@ fun RemoteScreen(onBack: () -> Unit, vm: RemoteViewModel = viewModel()) {
     val state by vm.state.collectAsState()
     BackHandler(onBack = onBack)
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) vm.stopLive() }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            vm.stopLive()
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -69,6 +86,26 @@ fun RemoteScreen(onBack: () -> Unit, vm: RemoteViewModel = viewModel()) {
                 Button(onClick = vm::capture, enabled = !state.busy, modifier = Modifier.weight(1f)) {
                     Text(stringResource(R.string.shoot))
                 }
+            }
+            OutlinedButton(
+                onClick = { if (state.liveOn) vm.stopLive() else vm.startLive() },
+                enabled = state.liveOn || !state.busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(stringResource(if (state.liveOn) R.string.live_view_stop else R.string.live_view_start)) }
+            val frame = state.frame
+            if (state.liveOn && frame != null) {
+                @Suppress("UNUSED_VARIABLE") val tick = state.frameTick
+                Image(
+                    frame.asImageBitmap(),
+                    contentDescription = stringResource(R.string.live_view),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(frame.width.toFloat() / frame.height)
+                        .pointerInput(Unit) {
+                            detectTapGestures { o -> vm.focusAt(o.x / size.width, o.y / size.height) }
+                        },
+                )
             }
             if (state.focusFailed) {
                 Text(stringResource(R.string.focus_failed), color = MaterialTheme.colorScheme.error)

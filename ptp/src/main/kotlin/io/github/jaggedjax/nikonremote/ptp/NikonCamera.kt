@@ -31,14 +31,26 @@ class NikonCamera(val session: PtpSession) {
         session.transact(OpCode.NIKON_GET_LARGE_THUMB, handle).data
             ?: throw PtpException("GetLargeThumb returned no data")
 
-    suspend fun startLiveView() { session.transact(OpCode.NIKON_START_LIVE_VIEW) }
+    /** Starts live view and waits until the camera is ready to serve frames. */
+    suspend fun startLiveView() {
+        session.transact(OpCode.NIKON_START_LIVE_VIEW)
+        deviceReady()
+    }
 
     suspend fun endLiveView() { session.transact(OpCode.NIKON_END_LIVE_VIEW) }
 
-    /** Raw live-view frame, including Nikon's header before the JPEG. */
-    suspend fun getLiveViewImage(): ByteArray =
-        session.transact(OpCode.NIKON_GET_LIVE_VIEW_IMG).data
-            ?: throw PtpException("GetLiveViewImg returned no data")
+    /** One live-view frame as JPEG bytes (Nikon's header stripped), or null while the camera has none ready. */
+    suspend fun getLiveViewFrame(): ByteArray? {
+        val res = session.transactRaw(PtpOperation(OpCode.NIKON_GET_LIVE_VIEW_IMG))
+        if (res.responseCode == ResponseCode.DEVICE_BUSY) return null
+        if (res.responseCode != ResponseCode.OK) throw PtpResponseException(res.responseCode, OpCode.NIKON_GET_LIVE_VIEW_IMG)
+        return res.data?.let(LiveViewFrame::jpeg)
+    }
+
+    /** Moves the AF area to ([x], [y]) in live-view image pixels (verify coordinate space on device). */
+    suspend fun changeAfArea(x: Int, y: Int) {
+        session.transact(OpCode.NIKON_CHANGE_AF_AREA, x.toLong(), y.toLong())
+    }
 
     /** Captures to camera SDRAM (0x90C0); the image arrives via an SDRAM object-added event. */
     suspend fun captureToSdram() {

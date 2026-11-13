@@ -45,6 +45,9 @@
     <string name="remote">Remote</string>
     <string name="gallery">Gallery</string>
     <string name="autofocus">Autofocus</string>
+    <string name="live_view">Live view</string>
+    <string name="live_view_start">Start live view</string>
+    <string name="live_view_stop">Stop live view</string>
     <string name="shoot">Shoot</string>
     <string name="focus_failed">Couldn\'t focus</string>
     <string name="no_settings">No adjustable settings reported by the camera.</string>
