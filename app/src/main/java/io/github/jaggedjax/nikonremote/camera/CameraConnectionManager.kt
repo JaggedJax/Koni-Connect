@@ -5,6 +5,7 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
 import io.github.jaggedjax.nikonremote.ptp.PtpIpClient
+import io.github.jaggedjax.nikonremote.ptp.PtpUsb
 import io.github.jaggedjax.nikonremote.ptp.PtpUsbTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -82,7 +83,8 @@ class CameraConnectionManager(private val context: Context) {
 
     /** First attached USB device that looks like a Nikon/PTP camera. */
     fun findUsbCamera(): UsbDevice? =
-        (context.getSystemService(Context.USB_SERVICE) as UsbManager).deviceList.values.firstOrNull(AndroidUsbEndpoints::isCamera)
+        (context.getSystemService(Context.USB_SERVICE) as UsbManager).deviceList.values.filter(AndroidUsbEndpoints::isCamera)
+            .let { cams -> cams.firstOrNull { it.vendorId == PtpUsb.NIKON_VENDOR_ID } ?: cams.firstOrNull() }
 
     fun disconnect() {
         val c = client

@@ -11,6 +11,7 @@ import kotlin.test.assertTrue
 private class ScriptedTransport(val handler: (PtpOperation) -> PtpResult) : PtpTransport {
     val ops = mutableListOf<PtpOperation>()
     override val events: Flow<PtpEvent> = emptyFlow()
+    override val closedSignal = kotlinx.coroutines.CompletableDeferred<Throwable?>()
     override suspend fun transact(op: PtpOperation, transactionId: Long, dataOut: ByteArray?, sink: DataSink?): PtpResult {
         ops += op
         return handler(op)

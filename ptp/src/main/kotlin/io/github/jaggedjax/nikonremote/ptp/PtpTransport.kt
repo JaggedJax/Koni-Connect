@@ -32,5 +32,5 @@ interface PtpTransport : Closeable {
     val events: Flow<PtpEvent>
 
     /** Completes when the transport closes; value is the cause, or null for a normal close. */
-    val closedSignal: CompletableDeferred<Throwable?> get() = CompletableDeferred()
+    val closedSignal: CompletableDeferred<Throwable?>
 }
