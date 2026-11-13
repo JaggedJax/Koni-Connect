@@ -1,0 +1,122 @@
+package io.github.jaggedjax.nikonremote.ptp
+
+import java.io.IOException
+import java.util.concurrent.LinkedBlockingQueue
+import kotlinx.coroutines.runBlocking
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+/** Scripted USB device: replies to each command written to bulk-OUT with queued packets. */
+private class FakeUsb(private val reply: (PtpUsb.Container, ByteArray?) -> List<ByteArray>) : UsbEndpoints {
+    override val maxPacketSize = 512
+    val written = mutableListOf<ByteArray>()
+    private val inQueue = LinkedBlockingQueue<ByteArray>()
+    @Volatile var closed = false
+
+    override fun bulkWrite(data: ByteArray, timeoutMs: Int) {
+        if (closed) throw IOException("closed")
+        written += data
+        val r = PtpReader(data)
+        r.u32(); val type = r.u16(); val code = r.u16(); val tid = r.u32()
+        if (type == PtpUsb.Type.COMMAND) {
+            reply(PtpUsb.Container(type, code, tid, r.rest()), null).forEach { p ->
+                if (p.isEmpty()) inQueue.add(p) else p.toList().chunked(8192).forEach { inQueue.add(it.toByteArray()) }
+            }
+        }
+    }
+
+    override fun bulkRead(buf: ByteArray, timeoutMs: Int): Int {
+        val p = inQueue.poll(timeoutMs.toLong(), java.util.concurrent.TimeUnit.MILLISECONDS) ?: throw IOException("timeout")
+        p.copyInto(buf)
+        return p.size
+    }
+
+    override fun interruptRead(buf: ByteArray, timeoutMs: Int): Int {
+        if (closed) throw IOException("detached")
+        Thread.sleep(20)
+        return -1
+    }
+
+    override fun close() { closed = true }
+}
+
+class PtpUsbTransportTest {
+    private fun ok(tid: Long) = PtpUsb.encode(PtpUsb.Type.RESPONSE, ResponseCode.OK, tid)
+
+    @Test fun commandFramingIsLittleEndian() {
+        val b = PtpUsb.encodeCommand(PtpOperation(0x1002, listOf(1)), 5)
+        assertContentEquals(
+            byteArrayOf(16, 0, 0, 0, 1, 0, 0x02, 0x10, 5, 0, 0, 0, 1, 0, 0, 0),
+            b,
+        )
+    }
+
+    @Test fun simpleOperationReturnsResponseParams() = runBlocking {
+        val usb = FakeUsb { c, _ -> listOf(PtpUsb.encode(PtpUsb.Type.RESPONSE, ResponseCode.OK, c.transactionId, byteArrayOf(9, 0, 0, 0))) }
+        val t = PtpUsbTransport(usb)
+        val res = t.transact(PtpOperation(OpCode.OPEN_SESSION, listOf(1)), 0)
+        assertEquals(ResponseCode.OK, res.responseCode)
+        assertEquals(listOf(9L), res.params)
+        assertEquals(null, res.data)
+    }
+
+    @Test fun dataInSpansMultipleReadsAndReassembles() = runBlocking {
+        val payload = ByteArray(100_000) { (it % 251).toByte() }
+        val usb = FakeUsb { c, _ ->
+            val full = PtpUsb.encode(PtpUsb.Type.DATA, c.code, c.transactionId, payload)
+            full.toList().chunked(4096).map { it.toByteArray() } + ok(c.transactionId)
+        }
+        val res = PtpUsbTransport(usb).transact(PtpOperation(OpCode.GET_OBJECT, listOf(1)), 3)
+        assertContentEquals(payload, res.data)
+    }
+
+    @Test fun dataInStreamsToSink() = runBlocking {
+        val payload = ByteArray(70_000) { it.toByte() }
+        val usb = FakeUsb { c, _ -> listOf(PtpUsb.encode(PtpUsb.Type.DATA, c.code, c.transactionId, payload), ok(c.transactionId)) }
+        val out = java.io.ByteArrayOutputStream()
+        var lastTotal = 0L
+        val res = PtpUsbTransport(usb).transact(PtpOperation(OpCode.GET_OBJECT, listOf(1)), 1, sink = { chunk, _, total ->
+            out.write(chunk); lastTotal = total
+        })
+        assertEquals(null, res.data)
+        assertEquals(payload.size.toLong(), lastTotal)
+        assertContentEquals(payload, out.toByteArray())
+    }
+
+    @Test fun zeroLengthPacketAfterDataIsSkipped() = runBlocking {
+        val payload = ByteArray(500) // container = 512 bytes = one full packet
+        val usb = FakeUsb { c, _ -> listOf(PtpUsb.encode(PtpUsb.Type.DATA, c.code, c.transactionId, payload), ByteArray(0), ok(c.transactionId)) }
+        val res = PtpUsbTransport(usb).transact(PtpOperation(OpCode.GET_OBJECT, listOf(1)), 1)
+        assertEquals(ResponseCode.OK, res.responseCode)
+        assertEquals(500, res.data!!.size)
+    }
+
+    @Test fun dataOutSendsHeaderWithFullLength() = runBlocking {
+        val payload = ByteArray(150_000) { it.toByte() }
+        val usb = FakeUsb { c, _ -> listOf(ok(c.transactionId)) }
+        PtpUsbTransport(usb).transact(PtpOperation(OpCode.SET_DEVICE_PROP_VALUE, listOf(0x5001)), 2, dataOut = payload)
+        val first = usb.written[1]
+        val r = PtpReader(first)
+        assertEquals(PtpUsb.HEADER_SIZE + payload.size.toLong(), r.u32())
+        assertEquals(PtpUsb.Type.DATA, r.u16())
+        assertContentEquals(payload, (usb.written.drop(1).reduce { a, b -> a + b }).copyOfRange(PtpUsb.HEADER_SIZE, PtpUsb.HEADER_SIZE + payload.size))
+    }
+
+    @Test fun transactionIdMismatchClosesTransport() = runBlocking {
+        val usb = FakeUsb { _, _ -> listOf(ok(99)) }
+        val t = PtpUsbTransport(usb)
+        assertFailsWith<PtpException> { t.transact(PtpOperation(OpCode.OPEN_SESSION), 1) }
+        assertTrue(t.closedSignal.isCompleted)
+        assertTrue(usb.closed)
+    }
+
+    @Test fun readFailureClosesTransportWithCause() = runBlocking {
+        val usb = FakeUsb { _, _ -> emptyList() }
+        val t = PtpUsbTransport(usb)
+        assertFailsWith<IOException> { t.transact(PtpOperation(OpCode.OPEN_SESSION), 0) }
+        assertTrue(t.closedSignal.await() is IOException)
+    }
+}

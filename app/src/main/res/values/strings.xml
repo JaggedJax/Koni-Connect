@@ -5,6 +5,8 @@
     <string name="passphrase_label">Passphrase (if set on camera)</string>
     <string name="join_and_connect">Join camera Wi-Fi &amp; connect</string>
     <string name="connect_joined">Connect (already on camera Wi-Fi)</string>
+    <string name="connect_usb">Connect via USB cable</string>
+    <string name="no_usb_camera">No USB camera found. Plug the camera in with an OTG cable and turn it on.</string>
     <string name="disconnect">Disconnect</string>
     <string name="state_idle">Not connected</string>
     <string name="state_joining">Joining camera Wi-Fi…</string>

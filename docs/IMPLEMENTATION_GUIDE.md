@@ -414,6 +414,8 @@ of the endpoint's max packet size (512 for USB 2.0). Events come from the interr
 thumbnails, and `importFile` without writing any framing code. It's a quick way to ship USB
 browsing first, but it can't do Nikon vendor operations (capture, live view).
 
+Implemented: `PtpUsb` (container framing), `PtpUsbTransport` over a `UsbEndpoints` abstraction (unit-tested with a scripted fake device; handles multi-read data, zero-length packets, streaming sink, multi-write data-out), `AndroidUsbEndpoints` (interface/endpoint discovery, `claimInterface(force)`), `UsbPermission`, `USB_DEVICE_ATTACHED` filter that auto-connects, and a "Connect via USB cable" button. `PtpIpClient` is now `PtpClient` (alias kept) and opens a session on any transport. Not done: the `MtpDevice` alternative (9.5). Not yet tried on a device.
+
 **Done when:** plugging the camera in with an OTG cable opens the same gallery.
 
 ---

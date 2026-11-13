@@ -43,6 +43,7 @@ fun NikonRemoteApp(manager: CameraConnectionManager) {
     var ssid by remember { mutableStateOf(manager.prefs.ssid) }
     var passphrase by remember { mutableStateOf(manager.prefs.passphrase) }
     var remote by remember { mutableStateOf(false) }
+    var noUsb by remember { mutableStateOf(false) }
     val busy = state is ConnectionState.JoiningWifi || state is ConnectionState.Connecting
     val connected = state is ConnectionState.Connected
     val canJoin = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
@@ -79,6 +80,12 @@ fun NikonRemoteApp(manager: CameraConnectionManager) {
             Text(stringResource(R.string.connect_instructions), style = MaterialTheme.typography.bodyMedium)
 
             if (!connected) {
+                OutlinedButton(
+                    onClick = { manager.findUsbCamera()?.let(manager::connectUsb) ?: run { noUsb = true } },
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(stringResource(R.string.connect_usb)) }
+                if (noUsb) Text(stringResource(R.string.no_usb_camera), color = MaterialTheme.colorScheme.error)
                 if (canJoin) {
                     OutlinedTextField(
                         value = ssid,

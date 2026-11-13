@@ -1,8 +1,11 @@
 package io.github.jaggedjax.nikonremote.camera
 
 import android.content.Context
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
 import android.os.Build
 import io.github.jaggedjax.nikonremote.ptp.PtpIpClient
+import io.github.jaggedjax.nikonremote.ptp.PtpUsbTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,10 +16,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import io.github.jaggedjax.nikonremote.ptp.ConnectionState as PtpState
 
 /** Single owner of the camera session. All camera calls go through [client]. */
-class CameraConnectionManager(context: Context) {
+class CameraConnectionManager(private val context: Context) {
     val prefs = CameraPrefs(context)
     private val network = CameraNetwork(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -42,11 +46,7 @@ class CameraConnectionManager(context: Context) {
                     JoinMode.Manual -> network.awaitJoined(onLost = onLost)
                 }
                 _state.value = ConnectionState.Connecting
-                val c = PtpIpClient.connect(prefs.guid, Build.MODEL, socketFactory = net.socketFactory)
-                client = c
-                _state.value = ConnectionState.Connected(c.deviceInfo.model, c.deviceInfo.serialNumber)
-                val end = c.state.first { it !is PtpState.Connected }
-                teardown((end as? PtpState.Failed)?.cause?.message ?: "Disconnected")
+                run(PtpIpClient.connect(prefs.guid, Build.MODEL, socketFactory = net.socketFactory))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -54,6 +54,35 @@ class CameraConnectionManager(context: Context) {
             }
         }
     }
+
+    fun connectUsb(device: UsbDevice) {
+        if (job?.isActive == true) return
+        job = scope.launch {
+            _state.value = ConnectionState.Connecting
+            try {
+                val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
+                if (!usb.awaitPermission(context, device)) throw IllegalStateException("USB permission denied")
+                val transport = PtpUsbTransport(withContext(Dispatchers.IO) { AndroidUsbEndpoints.open(usb, device) })
+                transport.startEventLoop()
+                run(PtpIpClient.open(transport))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                teardown(e.message ?: e.javaClass.simpleName)
+            }
+        }
+    }
+
+    private suspend fun run(c: PtpIpClient) {
+        client = c
+        _state.value = ConnectionState.Connected(c.deviceInfo.model, c.deviceInfo.serialNumber)
+        val end = c.state.first { it !is PtpState.Connected }
+        teardown((end as? PtpState.Failed)?.cause?.message ?: "Disconnected")
+    }
+
+    /** First attached USB device that looks like a Nikon/PTP camera. */
+    fun findUsbCamera(): UsbDevice? =
+        (context.getSystemService(Context.USB_SERVICE) as UsbManager).deviceList.values.firstOrNull(AndroidUsbEndpoints::isCamera)
 
     fun disconnect() {
         val c = client

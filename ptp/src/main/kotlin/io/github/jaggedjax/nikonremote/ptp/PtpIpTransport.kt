@@ -33,8 +33,7 @@ class PtpIpTransport private constructor(
 
     @Volatile private var closed = false
 
-    /** Completes when the transport closes; value is the cause, or null for a normal close. */
-    val closedSignal = CompletableDeferred<Throwable?>()
+    override val closedSignal = CompletableDeferred<Throwable?>()
 
     override val events: Flow<PtpEvent> = _events.asSharedFlow()
 
