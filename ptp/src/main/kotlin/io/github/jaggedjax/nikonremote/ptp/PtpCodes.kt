@@ -30,6 +30,7 @@ object OpCode {
     const val NIKON_START_LIVE_VIEW = 0x9201
     const val NIKON_END_LIVE_VIEW = 0x9202
     const val NIKON_GET_LIVE_VIEW_IMG = 0x9203
+    const val NIKON_CHANGE_AF_AREA = 0x9205
     const val NIKON_GET_PARTIAL_OBJECT_EX = 0x9431
 }
 

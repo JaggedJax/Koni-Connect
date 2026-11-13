@@ -13,6 +13,10 @@ import io.github.jaggedjax.nikonremote.ptp.PtpIpClient
 import io.github.jaggedjax.nikonremote.ptp.REMOTE_PROPS
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,6 +31,9 @@ data class RemoteState(
     val message: String? = null,
     val focusFailed: Boolean = false,
     val lastShot: Bitmap? = null,
+    val liveOn: Boolean = false,
+    val frame: Bitmap? = null,
+    val frameTick: Int = 0,
 )
 
 class RemoteViewModel(app: Application) : AndroidViewModel(app) {
@@ -95,7 +102,113 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun capture() = run { c().camera.captureToCard() }
+    fun capture() = run {
+        val camera = c().camera
+        try {
+            camera.captureToCard()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!_state.value.liveOn) throw e
+            // Some bodies can't shoot during live view: pause it, shoot, resume.
+            stopLiveInternal()
+            camera.captureToCard()
+            startLiveInternal()
+        }
+    }
+
+    private var liveJob: Job? = null
+    private val buffers = arrayOfNulls<Bitmap>(2)
+    private var bufIndex = 0
+
+    fun startLive() {
+        if (_state.value.liveOn) return
+        run { startLiveInternal() }
+    }
+
+    fun stopLive() {
+        viewModelScope.launch { stopLiveInternal() }
+    }
+
+    private suspend fun startLiveInternal() {
+        val camera = c().camera
+        camera.startLiveView()
+        _state.update { it.copy(liveOn = true) }
+        liveJob = viewModelScope.launch(Dispatchers.Default) {
+            var failures = 0
+            while (isActive) {
+                try {
+                    val jpeg = camera.getLiveViewFrame()
+                    if (jpeg == null) { delay(50); continue }
+                    decode(jpeg)?.let { bmp ->
+                        _state.update { it.copy(frame = bmp, frameTick = it.frameTick + 1) }
+                    }
+                    failures = 0
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (++failures >= 5) {
+                        _state.update { it.copy(liveOn = false, message = e.message ?: e.javaClass.simpleName) }
+                        break
+                    }
+                    delay(100)
+                }
+            }
+        }
+    }
+
+    private suspend fun stopLiveInternal() {
+        val job = liveJob
+        liveJob = null
+        if (job == null) {
+            _state.update { it.copy(liveOn = false) }
+            return
+        }
+        job.cancelAndJoin()
+        _state.update { it.copy(liveOn = false, frame = null) }
+        try {
+            client?.camera?.endLiveView()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Camera may already have left live view.
+        }
+    }
+
+    /** Decodes into one of two reusable bitmaps so a frame never overwrites the one on screen. */
+    private fun decode(jpeg: ByteArray): Bitmap? {
+        val opts = BitmapFactory.Options().apply { inMutable = true }
+        val target = buffers[bufIndex]
+        if (target != null) opts.inBitmap = target
+        val bmp = try {
+            BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts)
+        } catch (e: IllegalArgumentException) {
+            opts.inBitmap = null
+            BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts)
+        } ?: return null
+        buffers[bufIndex] = bmp
+        bufIndex = 1 - bufIndex
+        return bmp
+    }
+
+    /** Touch to focus: [fx]/[fy] are fractions (0..1) of the displayed frame. */
+    fun focusAt(fx: Float, fy: Float) {
+        val frame = _state.value.frame ?: return
+        run {
+            val camera = c().camera
+            camera.changeAfArea((fx * frame.width).toInt(), (fy * frame.height).toInt())
+            if (!camera.autofocus()) _state.update { it.copy(focusFailed = true) }
+        }
+    }
+
+    override fun onCleared() {
+        liveJob?.cancel()
+        val camera = client?.camera
+        if (_state.value.liveOn && camera != null) {
+            // Best effort: the mirror stays up and drains the battery otherwise.
+            kotlinx.coroutines.GlobalScope.launch { runCatching { camera.endLiveView() } }
+        }
+    }
 
     fun autofocus() {
         _state.update { it.copy(focusFailed = false) }
