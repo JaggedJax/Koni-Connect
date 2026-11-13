@@ -1,0 +1,12 @@
+Nikon Remote is a free and open-source companion app for Nikon DSLR cameras with built-in Wi-Fi (developed against the D5300).
+
+<b>Features</b>
+<ul>
+<li>Connect to the camera's Wi-Fi access point (PTP/IP) or via a USB OTG cable</li>
+<li>Browse photos on the memory card with thumbnails</li>
+<li>Download JPEG, NEF (RAW) and video files to your phone</li>
+<li>Remote shutter release and live view</li>
+<li>Change exposure settings remotely</li>
+</ul>
+
+No ads, no tracking, no Google services. Not affiliated with or endorsed by Nikon Corporation.
