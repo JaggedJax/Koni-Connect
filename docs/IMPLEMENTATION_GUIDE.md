@@ -159,7 +159,7 @@ capture, `getLargeThumb()` (`0x90C4`) **(verify)**.
 
 ---
 
-## Phase 3 — PTP/IP transport
+## Phase 3 — PTP/IP transport (done in this repo)
 
 **3.1 Persistent client identity.** Generate a random 16-byte GUID once and store it in
 preferences. Some Nikon bodies remember the GUID and friendly name, and changing them on
@@ -204,6 +204,8 @@ the camera thinking a client is still attached until its Wi-Fi restarts.
 (or a separate `:cli` module) that connects from a laptop joined to the camera's Wi-Fi and
 prints `DeviceInfo` plus the first 10 filenames. This isolates protocol bugs from Android
 networking bugs.
+
+Implemented in `PtpIpTransport.kt` (sockets, handshake, transactions, event loop) and `PtpIpClient.kt` (session, keep-alive, CheckEvent polling, disconnect). Persisting the GUID (3.1) is left to the app: use `PtpIpClient.newGuid()` once and store it. Run the smoke test with `./gradlew :ptp:smokeTest -Pcamera=192.168.1.1`.
 
 **Done when:** the desktop smoke test lists files from the D5300.
 
