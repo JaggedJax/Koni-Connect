@@ -289,6 +289,8 @@ visible; cancel loads for cells scrolled away. Remember the session is single-th
 multi-select (long-press), filter (All / JPEG / RAW / Video / Not yet downloaded), and date
 headers. Tapping opens a pager with the large preview and EXIF summary.
 
+Implemented in `ptp/.../CardBrowser.kt` (enumeration, kind classification, date parsing) and `JpegScan.kt` (embedded-JPEG extraction), and `app/.../gallery/` (`CatalogDb` SQLite cache, `ThumbnailStore` memory+disk, `PreviewLoader`, `GalleryViewModel`) with `ui/GalleryScreen.kt`. Cached rows carry no handle and are shown as stale until the camera confirms them. The "Not yet downloaded" filter and selection actions arrive with Phase 6 (download tracking). Not yet tried on a device.
+
 **Done when:** you can scroll the whole card with thumbnails and open a preview.
 
 ---

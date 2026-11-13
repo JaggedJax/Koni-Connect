@@ -54,6 +54,11 @@ fun NikonRemoteApp(manager: CameraConnectionManager) {
         else manager.connect(JoinMode.InApp, ssid, passphrase)
     }
 
+    (state as? ConnectionState.Connected)?.let {
+        GalleryScreen(it.serial, it.model, onDisconnect = manager::disconnect)
+        return
+    }
+
     Scaffold(
         topBar = { TopAppBar(title = { Text(stringResource(R.string.app_name)) }) }
     ) { padding ->
