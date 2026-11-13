@@ -1,5 +1,6 @@
 package io.github.jaggedjax.nikonremote.camera
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkProperties
@@ -57,6 +58,7 @@ class CameraNetwork(context: Context) {
     }
 
     /** In-app flow (API 29+): system shows a picker; connection lasts until [release]. */
+    @SuppressLint("NewApi") // guarded by the SDK_INT check below
     suspend fun join(ssid: String, passphrase: String, timeoutMs: Int = 30_000, onLost: () -> Unit): Network {
         check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) { "In-app join needs Android 10+" }
         release()
