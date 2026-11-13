@@ -51,4 +51,10 @@ class CardBrowserTest {
         assertNull(JpegScan.largest(j.copyOf(j.size - 10)))
         assertNotNull(JpegScan.largest(j))
     }
+
+    @Test fun outerIgnoresNestedThumbnailWhenTruncated() {
+        val j = jpeg(500, withThumb = jpeg(10))
+        assertNull(JpegScan.outer(j.copyOf(j.size - 10)))
+        assertContentEquals(j, JpegScan.outer(ByteArray(3) + j))
+    }
 }

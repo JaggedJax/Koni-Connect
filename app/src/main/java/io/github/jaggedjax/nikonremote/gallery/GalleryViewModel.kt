@@ -38,12 +38,13 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     private var job: Job? = null
     private var client: PtpIpClient? = null
     private var thumbs: ThumbnailStore? = null
+    private var thumbsSerial: String? = null
     private var previews: PreviewLoader? = null
 
     init {
         // Reload once a delete-after-download run finishes so removed files leave the grid.
         viewModelScope.launch {
-            var reloaded = 0
+            var reloaded = queue.state.value.deleted
             queue.state.collect { s ->
                 if (!s.active && s.deleted != reloaded) {
                     reloaded = s.deleted
@@ -61,7 +62,12 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         job?.cancel()
         client = c
         val serial = c.deviceInfo.serialNumber
-        thumbs = ThumbnailStore(getApplication<Application>().cacheDir, serial) { c.session.getThumb(it.handle) }
+        if (thumbsSerial != serial) {
+            thumbsSerial = serial
+            thumbs = ThumbnailStore(getApplication<Application>().cacheDir, serial) {
+                (manager.client ?: throw IllegalStateException("Camera disconnected")).session.getThumb(it.handle)
+            }
+        }
         previews = PreviewLoader(c.camera, c.session) { it in c.deviceInfo.operationsSupported }
         job = viewModelScope.launch {
             queue.attach(serial)

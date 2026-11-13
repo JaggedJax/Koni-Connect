@@ -21,6 +21,13 @@ object JpegScan {
         return best?.let { data.copyOfRange(it.first, it.last + 1) }
     }
 
+    /** The JPEG starting at the first SOI in [data] if it is complete, else null (never a nested thumbnail). */
+    fun outer(data: ByteArray): ByteArray? {
+        val start = (0 until data.size - 3).firstOrNull { isSoi(data, it) } ?: return null
+        val end = jpegEnd(data, start)
+        return if (end > 0) data.copyOfRange(start, end) else null
+    }
+
     private fun isSoi(d: ByteArray, i: Int) =
         d[i] == 0xFF.toByte() && d[i + 1] == 0xD8.toByte() && d[i + 2] == 0xFF.toByte()
 

@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 
 private class FileTransport(val file: ByteArray) : PtpTransport {
     var partialCalls = 0
@@ -55,5 +56,10 @@ class ObjectDownloaderTest {
         assertEquals(1000, n)
         assertEquals(1, t.partialCalls)
         assertContentEquals(file.copyOfRange(400, 1000), out.toByteArray())
+    }
+
+    @Test fun resumeNeedsKnownSize() = runTest {
+        val dl = ObjectDownloader(PtpSession(FileTransport(ByteArray(10))))
+        assertFailsWith<IllegalArgumentException> { dl.download(1, 0, ByteArrayOutputStream(), startOffset = 5) }
     }
 }
