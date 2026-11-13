@@ -24,6 +24,12 @@ class PtpBufferTest {
     }
 
     @Test
+    fun truncatedDataThrowsPtpException() {
+        kotlin.test.assertFailsWith<PtpException> { PtpReader(byteArrayOf(1)).u16() }
+        kotlin.test.assertFailsWith<PtpException> { PtpReader(PtpWriter().u32(0xFFFFFFFFL).toByteArray()).u32Array() }
+    }
+
+    @Test
     fun u32ArrayRoundTrip() {
         val bytes = PtpWriter().u32(3).u32(1).u32(2).u32(0xFFFFFFFFL).toByteArray()
         assertContentEquals(longArrayOf(1, 2, 0xFFFFFFFFL), PtpReader(bytes).u32Array())

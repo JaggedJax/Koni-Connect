@@ -10,6 +10,7 @@ import javax.net.SocketFactory
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
@@ -60,7 +61,7 @@ class PtpIpTransport private constructor(
         transactionId: Long,
         dataOut: ByteArray?,
         sink: DataSink?,
-    ): PtpResult = withContext(Dispatchers.IO) {
+    ): PtpResult = withContext(Dispatchers.IO + NonCancellable) {
         if (closed) throw IOException("Transport closed")
         try {
             blockingTransact(op, transactionId, dataOut, sink)
@@ -111,7 +112,8 @@ class PtpIpTransport private constructor(
                     val data = if (sink == null && sawData) (buffer ?: ByteArrayOutputStream()).toByteArray() else null
                     return PtpResult(p.code, p.params, data)
                 }
-                else -> Unit // ignore stray packets (e.g. probes)
+                PtpIpPacket.ProbeRequest -> PtpIpPacket.write(cmdOut, PtpIpPacket.ProbeResponse)
+                else -> Unit
             }
         }
     }
@@ -144,6 +146,7 @@ class PtpIpTransport private constructor(
         private const val CHUNK_SIZE = 64 * 1024
         private const val MAX_PREALLOC = 16L * 1024 * 1024
         const val DEFAULT_TIMEOUT_MS = 10_000
+        const val DEFAULT_COMMAND_TIMEOUT_MS = 60_000
 
         /**
          * Opens both sockets and performs the PTP/IP handshake (steps 1–3). [socketFactory] lets
@@ -156,6 +159,7 @@ class PtpIpTransport private constructor(
             port: Int = PtpIp.DEFAULT_PORT,
             socketFactory: SocketFactory = SocketFactory.getDefault(),
             timeoutMs: Int = DEFAULT_TIMEOUT_MS,
+            commandTimeoutMs: Int = DEFAULT_COMMAND_TIMEOUT_MS,
         ): PtpIpTransport = withContext(Dispatchers.IO) {
             val addr = InetSocketAddress(host, port)
             fun open() = socketFactory.createSocket().apply {
@@ -180,6 +184,7 @@ class PtpIpTransport private constructor(
                     else -> throw PtpException("Unexpected reply to InitEventRequest: ${p.type}")
                 }
                 evt.soTimeout = 0 // event socket blocks indefinitely
+                cmd.soTimeout = commandTimeoutMs // camera operations may be slow
                 PtpIpTransport(cmd, evt, ack.connectionNumber).also { it.startEventLoop() }
             } catch (e: Throwable) {
                 runCatching { evt?.close() }

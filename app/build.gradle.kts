@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "io.github.jaggedjax.nikonremote"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "io.github.jaggedjax.nikonremote"

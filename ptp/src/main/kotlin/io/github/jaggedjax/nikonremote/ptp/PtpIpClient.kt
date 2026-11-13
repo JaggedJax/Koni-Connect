@@ -2,6 +2,7 @@ package io.github.jaggedjax.nikonremote.ptp
 
 import java.security.SecureRandom
 import javax.net.SocketFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,11 +65,11 @@ class PtpIpClient private constructor(
                 delay(keepAliveMs)
                 try {
                     if (canPoll) camera.checkEvents().forEach { _events.tryEmit(it) } else camera.deviceReady(retries = 1)
-                } catch (e: PtpResponseException) {
-                    // Camera answered, so it is still alive (e.g. busy).
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    // Transport failure already reported through closedSignal.
-                    return@launch
+                    // Protocol-level errors (busy, bad response) mean the camera is alive; only a closed transport ends polling.
+                    if (transport.closedSignal.isCompleted) return@launch
                 }
             }
         }
@@ -80,7 +81,9 @@ class PtpIpClient private constructor(
         _state.value = ConnectionState.Disconnected
         keepAlive?.cancel()
         withContext(NonCancellable) {
-            withTimeoutOrNull(2_000) { runCatching { session.closeSession() } }
+            // Blocking socket I/O can't be cancelled, so time-box via a separate job, then close the sockets.
+            val closing = CoroutineScope(Dispatchers.IO).launch { runCatching { session.closeSession() } }
+            withTimeoutOrNull(2_000) { closing.join() }
             transport.close()
         }
         scope.cancel()
