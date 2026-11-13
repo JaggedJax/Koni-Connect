@@ -260,8 +260,9 @@ Implemented in `app/.../camera/` (`CameraNetwork`, `CameraConnectionManager`, `C
 ## Phase 5 — Browsing the memory card
 
 **5.1 Enumerate.** `GetStorageIDs`, then for each storage
-`GetObjectHandles(storageId, formatCode = 0, parent = 0xFFFFFFFF)` returns *all* object
-handles. The D5300 has one SD slot, but loop anyway.
+`GetObjectHandles(storageId, formatCode = 0, parent = 0)` returns *all* object
+handles (`0xFFFFFFFF` means root only, which is just `DCIM`). If the camera rejects parent 0,
+walk folders from the root instead. Skip storage IDs whose low 16 bits are 0 (empty slot). The D5300 has one SD slot, but loop anyway.
 
 **5.2 Object info.** Call `GetObjectInfo` per handle, skip `ASSOCIATION` (folders), keep
 JPEG (`0x3801`), NEF (reported as `0x3000` with a `.NEF` filename), and MOV (`0x300D`). With
