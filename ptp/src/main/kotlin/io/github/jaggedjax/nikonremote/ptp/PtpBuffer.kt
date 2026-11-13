@@ -41,14 +41,18 @@ class PtpReader(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size - of
     val remaining: Int get() = buf.remaining()
     val position: Int get() = buf.position()
 
-    fun u8(): Int = buf.get().toInt() and 0xFF
-    fun u16(): Int = buf.short.toInt() and 0xFFFF
-    fun u32(): Long = buf.int.toLong() and 0xFFFFFFFFL
-    fun i32(): Int = buf.int
-    fun u64(): Long = buf.long
-    fun bytes(n: Int): ByteArray = ByteArray(n).also { buf.get(it) }
+    private fun need(n: Int) {
+        if (n < 0 || n > buf.remaining()) throw PtpException("Truncated PTP data: need $n bytes, have ${buf.remaining()}")
+    }
+
+    fun u8(): Int { need(1); return buf.get().toInt() and 0xFF }
+    fun u16(): Int { need(2); return buf.short.toInt() and 0xFFFF }
+    fun u32(): Long { need(4); return buf.int.toLong() and 0xFFFFFFFFL }
+    fun i32(): Int { need(4); return buf.int }
+    fun u64(): Long { need(8); return buf.long }
+    fun bytes(n: Int): ByteArray { need(n); return ByteArray(n).also { buf.get(it) } }
     fun rest(): ByteArray = bytes(remaining)
-    fun skip(n: Int) { buf.position(buf.position() + n) }
+    fun skip(n: Int) { need(n); buf.position(buf.position() + n) }
 
     fun ptpString(): String {
         val count = u8()
@@ -71,6 +75,12 @@ class PtpReader(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size - of
         return sb.toString()
     }
 
-    fun u16Array(): IntArray = IntArray(u32().toInt()) { u16() }
-    fun u32Array(): LongArray = LongArray(u32().toInt()) { u32() }
+    private fun count(elementSize: Int): Int {
+        val n = u32()
+        if (n * elementSize > remaining) throw PtpException("Bad PTP array length $n")
+        return n.toInt()
+    }
+
+    fun u16Array(): IntArray = IntArray(count(2)) { u16() }
+    fun u32Array(): LongArray = LongArray(count(4)) { u32() }
 }

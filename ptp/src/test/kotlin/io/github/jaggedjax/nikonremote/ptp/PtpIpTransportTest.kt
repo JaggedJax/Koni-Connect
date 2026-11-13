@@ -13,7 +13,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
 /** Minimal in-process PTP/IP camera on loopback. */
-private class FakeCamera(val refuse: Boolean = false) : AutoCloseable {
+private class FakeCamera(val refuse: Boolean = false, val busy: Boolean = false, val probe: Boolean = false) : AutoCloseable {
+    @Volatile var readyPolls = 0
+    @Volatile var probeResponses = 0
     val server = ServerSocket(0)
     val port get() = server.localPort
     val bigObject = ByteArray(200_000) { (it % 251).toByte() }
@@ -45,8 +47,11 @@ private class FakeCamera(val refuse: Boolean = false) : AutoCloseable {
         eventOut = b.getOutputStream()
         try {
             while (true) {
-                val req = PtpIpPacket.read(input) as PtpIpPacket.OperationRequest
+                var pkt = PtpIpPacket.read(input)
+                while (pkt == PtpIpPacket.ProbeResponse) { probeResponses++; pkt = PtpIpPacket.read(input) }
+                val req = pkt as PtpIpPacket.OperationRequest
                 val tid = req.transactionId
+                if (probe) PtpIpPacket.write(out, PtpIpPacket.ProbeRequest)
                 fun respond(data: ByteArray? = null) {
                     if (data != null) {
                         PtpIpPacket.write(out, PtpIpPacket.StartData(tid, data.size.toLong()))
@@ -57,6 +62,10 @@ private class FakeCamera(val refuse: Boolean = false) : AutoCloseable {
                     PtpIpPacket.write(out, PtpIpPacket.OperationResponse(ResponseCode.OK, tid, emptyList()))
                 }
                 when (req.opCode) {
+                    OpCode.NIKON_DEVICE_READY -> {
+                        readyPolls++
+                        PtpIpPacket.write(out, PtpIpPacket.OperationResponse(if (busy) ResponseCode.DEVICE_BUSY else ResponseCode.OK, tid, emptyList()))
+                    }
                     OpCode.GET_DEVICE_INFO -> respond(deviceInfo)
                     OpCode.GET_OBJECT -> respond(bigObject)
                     OpCode.SET_DEVICE_PROP_VALUE -> {
@@ -102,6 +111,24 @@ class PtpIpTransportTest {
             kotlinx.coroutines.delay(200)
             PtpIpPacket.write(cam.eventOut!!, PtpIpPacket.Event(EventCode.OBJECT_ADDED, 0, listOf(42)))
             assertEquals(PtpEvent(EventCode.OBJECT_ADDED, listOf(42L)), pending.await())
+            client.disconnect()
+        }
+    }
+
+    @Test fun keepAliveSurvivesBusyCamera() = runBlocking {
+        FakeCamera(busy = true).use { cam ->
+            val client = PtpIpClient.connect(guid, "Test", "127.0.0.1", cam.port, keepAliveMs = 50)
+            withTimeout(5_000) { while (cam.readyPolls < 4) kotlinx.coroutines.delay(20) }
+            assertEquals(ConnectionState.Connected, client.state.value)
+            client.disconnect()
+        }
+    }
+
+    @Test fun answersProbeOnCommandSocket() = runBlocking {
+        FakeCamera(probe = true).use { cam ->
+            val client = PtpIpClient.connect(guid, "Test", "127.0.0.1", cam.port, keepAliveMs = 60_000)
+            client.session.getObject(1)
+            withTimeout(5_000) { while (cam.probeResponses < 2) kotlinx.coroutines.delay(20) }
             client.disconnect()
         }
     }
