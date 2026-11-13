@@ -11,4 +11,15 @@
     <string name="state_connecting">Connecting to camera…</string>
     <string name="state_connected">Connected: %1$s (serial %2$s)</string>
     <string name="state_disconnected">Disconnected</string>
+    <string name="selected_count">%1$d selected</string>
+    <string name="clear_selection">Clear</string>
+    <string name="loading_card">Reading card… %1$d / %2$d</string>
+    <string name="retry">Retry</string>
+    <string name="no_photos">No photos found on the card.</string>
+    <string name="filter_all">All</string>
+    <string name="filter_jpeg">JPEG</string>
+    <string name="filter_raw">RAW</string>
+    <string name="filter_video">Video</string>
+    <string name="close">Close</string>
+    <string name="no_preview">No preview available</string>
 </resources>
