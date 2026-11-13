@@ -1,6 +1,7 @@
 package io.github.jaggedjax.nikonremote.ptp
 
 import java.io.Closeable
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 
 data class PtpOperation(val code: Int, val params: List<Long> = emptyList())
@@ -29,4 +30,7 @@ interface PtpTransport : Closeable {
     ): PtpResult
 
     val events: Flow<PtpEvent>
+
+    /** Completes when the transport closes; value is the cause, or null for a normal close. */
+    val closedSignal: CompletableDeferred<Throwable?> get() = CompletableDeferred()
 }

@@ -29,11 +29,11 @@ sealed interface ConnectionState {
 }
 
 /**
- * A live PTP/IP connection: handshake, session, keep-alive and merged event stream.
- * Create with [connect]; no automatic reconnects.
+ * A live camera connection over any [PtpTransport]: session, keep-alive and merged event stream.
+ * Create with [connect] (Wi-Fi) or [open] (any transport); no automatic reconnects.
  */
-class PtpIpClient private constructor(
-    private val transport: PtpIpTransport,
+class PtpClient private constructor(
+    private val transport: PtpTransport,
     val session: PtpSession,
     val deviceInfo: DeviceInfo,
     private val keepAliveMs: Long,
@@ -102,13 +102,15 @@ class PtpIpClient private constructor(
             port: Int = PtpIp.DEFAULT_PORT,
             socketFactory: SocketFactory = SocketFactory.getDefault(),
             keepAliveMs: Long = DEFAULT_KEEP_ALIVE_MS,
-        ): PtpIpClient {
-            val transport = PtpIpTransport.connect(guid, friendlyName, host, port, socketFactory)
+        ): PtpClient = open(PtpIpTransport.connect(guid, friendlyName, host, port, socketFactory), keepAliveMs)
+
+        /** Opens a session on an already-connected [transport]; closes it on failure. */
+        suspend fun open(transport: PtpTransport, keepAliveMs: Long = DEFAULT_KEEP_ALIVE_MS): PtpClient {
             try {
                 val session = PtpSession(transport)
                 session.openSession()
                 val info = session.getDeviceInfo()
-                return PtpIpClient(transport, session, info, keepAliveMs).also { it.start() }
+                return PtpClient(transport, session, info, keepAliveMs).also { it.start() }
             } catch (e: Throwable) {
                 transport.close()
                 throw e
@@ -116,3 +118,5 @@ class PtpIpClient private constructor(
         }
     }
 }
+
+typealias PtpIpClient = PtpClient
