@@ -289,7 +289,7 @@ visible; cancel loads for cells scrolled away. Remember the session is single-th
 multi-select (long-press), filter (All / JPEG / RAW / Video / Not yet downloaded), and date
 headers. Tapping opens a pager with the large preview and EXIF summary.
 
-Implemented in `ptp/.../CardBrowser.kt` (enumeration, kind classification, date parsing) and `JpegScan.kt` (embedded-JPEG extraction), and `app/.../gallery/` (`CatalogDb` SQLite cache, `ThumbnailStore` memory+disk, `PreviewLoader`, `GalleryViewModel`) with `ui/GalleryScreen.kt`. Cached rows carry no handle and are shown as stale until the camera confirms them. The "Not yet downloaded" filter and selection actions arrive with Phase 6 (download tracking). Not yet tried on a device.
+Implemented in `ptp/.../CardBrowser.kt` (enumeration, kind classification, date parsing) and `JpegScan.kt` (embedded-JPEG extraction), and `app/.../gallery/` (`CatalogDb` SQLite cache, `ThumbnailStore` memory+disk, `PreviewLoader`, `GalleryViewModel`) with `ui/GalleryScreen.kt`. Cached rows carry no handle and are shown as stale until the camera confirms them. Not yet tried on a device.
 
 **Done when:** you can scroll the whole card with thumbnails and open a preview.
 
@@ -325,6 +325,8 @@ from camera after download (off by default, with confirmation).
 
 **6.6 Share.** From the preview, a share action that downloads (if needed) and fires
 `ACTION_SEND` with the MediaStore URI.
+
+Implemented in `ptp/.../ObjectDownloader.kt` (GetObject streaming up to 32 MB, 1 MB GetPartialObject ranges above that; a mid-file failure restarts that file, not resumed across reconnects) and `app/.../download/` (`MediaSaver` MediaStore/legacy save with `DATE_TAKEN`, `DownloadQueue` sequential queue, `DownloadService` dataSync foreground service with progress notification, `DownloadPrefs`). Downloaded files are recorded in the `downloads` table of `CatalogDb` (v2) and drive the check mark and the "Not downloaded" filter. The gallery has Download (selection), Download new (honours JPEG/RAW/both), delete-after-download (off, confirmed), and Share in the preview. Not done: JPEG downscaling (6.5) and `GetPartialObjectEx` resume. Not yet tried on a device.
 
 **Done when:** you can select photos, download them with progress, and see them in the phone's
 gallery app. **At this point the core use case is complete. Consider tagging v0.1.0 and

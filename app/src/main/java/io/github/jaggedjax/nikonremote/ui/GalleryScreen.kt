@@ -1,6 +1,20 @@
 package io.github.jaggedjax.nikonremote.ui
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import io.github.jaggedjax.nikonremote.download.FileMode
+import io.github.jaggedjax.nikonremote.download.MediaSaver
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -68,13 +82,46 @@ private sealed interface GridEntry {
 @Composable
 fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, vm: GalleryViewModel = viewModel()) {
     val state by vm.state.collectAsState()
+    val downloaded by vm.queue.downloaded.collectAsState()
+    val dl by vm.queue.state.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var showOptions by remember { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf(false) }
+    var shareError by remember { mutableStateOf<String?>(null) }
+    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    fun ensureNotifications() {
+        if (Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+    fun share(item: CardItem) {
+        if (sharing) return
+        sharing = true
+        shareError = null
+        scope.launch {
+            try {
+                val uri = vm.saveForShare(item)
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = MediaSaver.mimeType(item)
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(send, null))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                shareError = e.message ?: e.javaClass.simpleName
+            } finally {
+                sharing = false
+            }
+        }
+    }
     var filter by remember { mutableStateOf(GalleryFilter.ALL) }
     var previewIndex by remember { mutableStateOf<Int?>(null) }
     val selected = remember { mutableStateListOf<String>() }
 
     LaunchedEffect(serial) { vm.load() }
 
-    val shown = remember(state.items, filter) { state.items.filtered(filter) }
+    val shown = remember(state.items, filter, downloaded) { state.items.filtered(filter, downloaded) }
     val dateFormat = remember { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM) }
     val entries = remember(shown) {
         buildList {
@@ -92,9 +139,15 @@ fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, vm: G
     }
 
     previewIndex?.let { start ->
-        PreviewPager(shown, start.coerceIn(0, (shown.size - 1).coerceAtLeast(0)), vm) { previewIndex = null }
+        PreviewPager(
+            shown, start.coerceIn(0, (shown.size - 1).coerceAtLeast(0)), vm, downloaded, sharing, shareError,
+            onDownload = { ensureNotifications(); vm.download(listOf(it.key)) },
+            onShare = ::share,
+        ) { previewIndex = null }
         return
     }
+
+    if (showOptions) OptionsDialog(vm) { showOptions = false }
 
     Scaffold(
         topBar = {
@@ -106,8 +159,15 @@ fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, vm: G
                 },
                 actions = {
                     if (selected.isEmpty()) {
+                        TextButton(onClick = { ensureNotifications(); vm.downloadNew() }, enabled = !state.loading) {
+                            Text(stringResource(R.string.download_new))
+                        }
+                        TextButton(onClick = { showOptions = true }) { Text(stringResource(R.string.options)) }
                         TextButton(onClick = onDisconnect) { Text(stringResource(R.string.disconnect)) }
                     } else {
+                        TextButton(onClick = { ensureNotifications(); vm.download(selected.toList()); selected.clear() }) {
+                            Text(stringResource(R.string.download))
+                        }
                         TextButton(onClick = { selected.clear() }) { Text(stringResource(R.string.clear_selection)) }
                     }
                 },
@@ -122,6 +182,19 @@ fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, vm: G
                 GalleryFilter.entries.forEach { f ->
                     FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(filterLabel(f)) })
                 }
+            }
+            if (dl.active) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    Text(
+                        stringResource(R.string.downloading_n, dl.current ?: "", dl.completed + 1, dl.completed + dl.queued + 1),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (dl.total > 0) LinearProgressIndicator(progress = { dl.done.toFloat() / dl.total }, modifier = Modifier.fillMaxWidth())
+                    else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+            dl.error?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
             }
             if (state.loading) {
                 Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -157,7 +230,7 @@ fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, vm: G
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
                         )
                         is GridEntry.Photo -> Cell(
-                            entry.item, vm, entry.item.key in selected,
+                            entry.item, vm, entry.item.key in selected, entry.item.key in downloaded,
                             onClick = {
                                 if (selected.isNotEmpty()) toggle(selected, entry.item.key)
                                 else if (entry.item.live) previewIndex = entry.index
@@ -171,6 +244,55 @@ fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, vm: G
     }
 }
 
+@Composable
+private fun OptionsDialog(vm: GalleryViewModel, onDismiss: () -> Unit) {
+    val prefs = vm.queue.prefs
+    var mode by remember { mutableStateOf(prefs.mode) }
+    var delete by remember { mutableStateOf(prefs.deleteAfter) }
+    var confirm by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) } },
+        title = { Text(stringResource(R.string.options)) },
+        text = {
+            Column {
+                Text(stringResource(R.string.download_new_files), style = MaterialTheme.typography.titleSmall)
+                FileMode.entries.forEach { m ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = mode == m, onClick = { mode = m; prefs.mode = m })
+                        Text(
+                            stringResource(
+                                when (m) {
+                                    FileMode.BOTH -> R.string.mode_both
+                                    FileMode.JPEG_ONLY -> R.string.mode_jpeg
+                                    FileMode.RAW_ONLY -> R.string.mode_raw
+                                },
+                            ),
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp)) {
+                    Text(stringResource(R.string.delete_after), modifier = Modifier.weight(1f))
+                    Switch(checked = delete, onCheckedChange = { if (it) confirm = true else { delete = false; prefs.deleteAfter = false } })
+                }
+            }
+        },
+    )
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text(stringResource(R.string.delete_after)) },
+            text = { Text(stringResource(R.string.delete_after_warning)) },
+            confirmButton = {
+                TextButton(onClick = { delete = true; prefs.deleteAfter = true; confirm = false }) {
+                    Text(stringResource(R.string.enable))
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+}
+
 private fun toggle(list: MutableList<String>, key: String) { if (!list.remove(key)) list.add(key) }
 
 @Composable
@@ -180,12 +302,13 @@ private fun filterLabel(f: GalleryFilter) = stringResource(
         GalleryFilter.JPEG -> R.string.filter_jpeg
         GalleryFilter.RAW -> R.string.filter_raw
         GalleryFilter.VIDEO -> R.string.filter_video
+        GalleryFilter.NOT_DOWNLOADED -> R.string.filter_new
     },
 )
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Cell(item: CardItem, vm: GalleryViewModel, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun Cell(item: CardItem, vm: GalleryViewModel, selected: Boolean, saved: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     // Leaving composition (scrolled away) cancels the load, which drops it from the camera queue.
     val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, item.key) {
         value = vm.thumbnail(item)?.asImageBitmap()
@@ -209,9 +332,15 @@ private fun Cell(item: CardItem, vm: GalleryViewModel, selected: Boolean, onClic
             maxLines = 1,
             modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Color(0x99000000)).padding(horizontal = 4.dp),
         )
+        if (saved) {
+            Text(
+                "✓", color = Color.White, style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).clip(RoundedCornerShape(50)).background(Color(0xCC2E7D32)).padding(horizontal = 6.dp),
+            )
+        }
         if (selected) {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)))
-            Text("✓", color = Color.White, style = MaterialTheme.typography.titleLarge, modifier = Modifier.align(Alignment.TopEnd).padding(6.dp))
+            Text("✓", color = Color.White, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.align(Alignment.Center))
         }
     }
 }
@@ -227,15 +356,33 @@ private fun Badge(text: String, modifier: Modifier) {
 }
 
 @Composable
-private fun PreviewPager(items: List<CardItem>, start: Int, vm: GalleryViewModel, onClose: () -> Unit) {
+private fun PreviewPager(
+    items: List<CardItem>, start: Int, vm: GalleryViewModel, downloaded: Set<String>, sharing: Boolean, shareError: String?,
+    onDownload: (CardItem) -> Unit, onShare: (CardItem) -> Unit, onClose: () -> Unit,
+) {
     if (items.isEmpty()) { onClose(); return }
     val pager = rememberPagerState(initialPage = start) { items.size }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 0) { page ->
             PreviewPage(items[page], vm)
         }
-        TextButton(onClick = onClose, modifier = Modifier.align(Alignment.TopStart).padding(top = 32.dp)) {
-            Text(stringResource(R.string.close), color = Color.White)
+        val current = items[pager.currentPage.coerceIn(0, items.lastIndex)]
+        Row(Modifier.align(Alignment.TopStart).fillMaxWidth().padding(top = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onClose) { Text(stringResource(R.string.close), color = Color.White) }
+            Box(Modifier.weight(1f))
+            if (current.key in downloaded) {
+                Text(stringResource(R.string.saved), color = Color.White, style = MaterialTheme.typography.labelLarge)
+            } else {
+                TextButton(onClick = { onDownload(current) }, enabled = current.live) {
+                    Text(stringResource(R.string.download), color = Color.White)
+                }
+            }
+            TextButton(onClick = { onShare(current) }, enabled = current.live && !sharing) {
+                Text(stringResource(R.string.share), color = Color.White)
+            }
+        }
+        shareError?.let {
+            Text(it, color = Color(0xFFFF8A80), modifier = Modifier.align(Alignment.TopStart).padding(top = 80.dp, start = 16.dp))
         }
     }
 }

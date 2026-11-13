@@ -1,0 +1,44 @@
+package io.github.jaggedjax.nikonremote.ptp
+
+import java.io.OutputStream
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
+/**
+ * Copies one object to an [OutputStream]. Small files stream with GetObject; files over
+ * [streamLimit] use GetPartialObject ranges so cancelling or a dropped link loses at most one range.
+ */
+class ObjectDownloader(
+    private val session: PtpSession,
+    private val streamLimit: Long = 32L * 1024 * 1024,
+    private val rangeSize: Long = 1L * 1024 * 1024,
+) {
+    /** Returns bytes written. [onProgress] receives (done, total). */
+    suspend fun download(
+        handle: Long,
+        size: Long,
+        out: OutputStream,
+        onProgress: (Long, Long) -> Unit = { _, _ -> },
+    ): Long {
+        if (size in 1..streamLimit || size <= 0) {
+            var done = 0L
+            session.getObject(handle) { chunk, _, total ->
+                out.write(chunk)
+                done += chunk.size
+                onProgress(done, if (total > 0) total else size)
+            }
+            return done
+        }
+        var done = 0L
+        while (done < size) {
+            currentCoroutineContext().ensureActive()
+            val n = minOf(rangeSize, size - done)
+            val part = session.getPartialObject(handle, done, n)
+            if (part.isEmpty()) throw PtpException("Camera returned no data at offset $done")
+            out.write(part)
+            done += part.size
+            onProgress(done, size)
+        }
+        return done
+    }
+}
