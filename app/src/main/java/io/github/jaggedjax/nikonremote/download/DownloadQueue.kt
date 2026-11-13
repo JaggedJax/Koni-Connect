@@ -14,8 +14,8 @@ import io.github.jaggedjax.nikonremote.ptp.ObjectDownloader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,12 +43,13 @@ class DownloadQueue(
     private val db: CatalogDb,
     val prefs: DownloadPrefs,
 ) {
-    private class Job(val item: CardItem, val result: CompletableDeferred<Uri>? = null)
+    /** [fromQueue] jobs came from a bulk/selection download; others (share, preview) never delete from the card. */
+    private class Task(val item: CardItem, val result: CompletableDeferred<Uri>? = null, val fromQueue: Boolean = false)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val saver = MediaSaver(app)
-    private val pending = ArrayDeque<Job>()
-    private var worker: kotlinx.coroutines.Job? = null
+    private val pending = ArrayDeque<Task>()
+    private var worker: Job? = null
     private var serial: String? = null
     private val uris = HashMap<String, String>()
     private val _state = MutableStateFlow(DownloadState())
@@ -78,7 +79,7 @@ class DownloadQueue(
         val queued = pending.mapTo(HashSet()) { it.item.key }
         val fresh = items.filter { it.live && it.key !in _downloaded.value && queued.add(it.key) }
         if (fresh.isEmpty()) return
-        fresh.forEach { pending.addLast(Job(it)) }
+        fresh.forEach { pending.addLast(Task(it, fromQueue = true)) }
         _state.update { it.copy(queued = pending.size, error = null) }
         start()
     }
@@ -87,15 +88,17 @@ class DownloadQueue(
     suspend fun ensureDownloaded(item: CardItem): Uri {
         uris[item.key]?.let { return Uri.parse(it) }
         val result = CompletableDeferred<Uri>()
-        pending.addFirst(Job(item, result))
+        pending.addFirst(Task(item, result))
         _state.update { it.copy(queued = pending.size, error = null) }
         start()
         return result.await()
     }
 
     private fun start() {
-        if (worker?.isActive == true) return
+        val prev = worker
+        if (prev?.isActive == true) return
         worker = scope.launch {
+            prev?.join() // a cancelled worker must finish before a new one starts
             _state.update { it.copy(active = true, completed = 0, failed = 0) }
             startService()
             try {
@@ -106,8 +109,9 @@ class DownloadQueue(
         }
     }
 
-    private suspend fun process(job: Job) {
+    private suspend fun process(job: Task) {
         val item = job.item
+        uris[item.key]?.let { job.result?.complete(Uri.parse(it)); return }
         _state.update { it.copy(current = item.filename, done = 0, total = item.size, queued = pending.size) }
         try {
             val client = manager.client ?: throw IllegalStateException("Camera disconnected")
@@ -117,7 +121,7 @@ class DownloadQueue(
             val uri = withContext(Dispatchers.IO) {
                 // Bytes already on disk from an interrupted attempt are kept and continued.
                 var have = if (part.exists()) part.length() else 0L
-                if (have > item.size) { part.delete(); have = 0 }
+                if (have > item.size || item.size <= 0) { part.delete(); have = 0 }
                 FileOutputStream(part, true).use { out ->
                     if (have < item.size || item.size <= 0) {
                         _state.update { it.copy(done = have, total = item.size) }
@@ -125,6 +129,10 @@ class DownloadQueue(
                             _state.update { it.copy(done = d, total = t) }
                         }
                     }
+                }
+                if (item.size > 0 && part.length() != item.size) {
+                    part.delete()
+                    throw java.io.IOException("Incomplete download of ${item.filename}")
                 }
                 val media = saver.open(item)
                 try {
@@ -140,7 +148,7 @@ class DownloadQueue(
             _downloaded.update { it + item.key }
             _state.update { it.copy(completed = it.completed + 1) }
             job.result?.complete(uri)
-            if (prefs.deleteAfter) deleteFromCamera(item)
+            if (prefs.deleteAfter && job.fromQueue) deleteFromCamera(item)
         } catch (e: CancellationException) {
             job.result?.cancel()
             throw e

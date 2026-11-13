@@ -24,6 +24,7 @@ class ObjectDownloader(
         startOffset: Long = 0,
         onProgress: (Long, Long) -> Unit = { _, _ -> },
     ): Long {
+        require(startOffset == 0L || size > 0) { "Cannot resume an object of unknown size" }
         if (startOffset == 0L && (size <= 0 || size <= streamLimit)) {
             var done = 0L
             session.getObject(handle) { chunk, _, total ->

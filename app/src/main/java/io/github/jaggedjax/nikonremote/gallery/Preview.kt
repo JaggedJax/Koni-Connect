@@ -31,7 +31,10 @@ class PreviewLoader(private val camera: NikonCamera, private val session: PtpSes
             val want = if (jpeg == null) FULL_HEAD else EXIF_HEAD
             tryOrNull { session.getPartialObject(item.handle, 0, minOf(want.toLong(), item.size)) }
         }
-        if (jpeg == null && head != null) jpeg = JpegScan.largest(head)
+        if (jpeg == null && head != null) {
+            // A truncated in-camera JPEG would otherwise yield only its nested EXIF thumbnail.
+            jpeg = if (item.kind == MediaKind.JPEG && head.size < item.size) JpegScan.outer(head) else JpegScan.largest(head)
+        }
         if (jpeg == null) jpeg = tryOrNull { session.getThumb(item.handle) }
         return Preview(jpeg, head?.let(::readExif))
     }

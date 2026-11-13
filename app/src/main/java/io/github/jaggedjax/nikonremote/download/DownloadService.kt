@@ -37,6 +37,7 @@ class DownloadService : Service() {
         )
         watcher?.cancel()
         watcher = scope.launch {
+            var last: List<Any?>? = null
             queue.state.collect { s ->
                 if (!s.active) {
                     val any = s.completed + s.failed > 0
@@ -47,6 +48,9 @@ class DownloadService : Service() {
                     if (any) notifyDone(s)
                     stopSelf()
                 } else {
+                    val sig = listOf(s.current, s.completed, s.queued, if (s.total > 0) s.done * 100 / s.total else -1)
+                    if (sig == last) return@collect
+                    last = sig
                     getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, build(s))
                 }
             }

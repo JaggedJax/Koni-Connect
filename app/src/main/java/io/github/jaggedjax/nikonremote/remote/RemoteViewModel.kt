@@ -20,6 +20,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -44,13 +45,16 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private val client: PtpIpClient? get() = manager.client
 
     init {
-        refreshAll()
         viewModelScope.launch {
-            val c = client ?: return@launch
-            c.events.collect { ev ->
-                when (ev.code) {
-                    EventCode.DEVICE_PROP_CHANGED -> ev.params.firstOrNull()?.toInt()?.let { refresh(it) }
-                    EventCode.OBJECT_ADDED -> ev.params.firstOrNull()?.let { loadLastShot(c, it) }
+            // Re-bind to the current client so events survive a reconnect.
+            manager.state.collectLatest {
+                val c = client ?: return@collectLatest
+                refreshAll()
+                c.events.collect { ev ->
+                    when (ev.code) {
+                        EventCode.DEVICE_PROP_CHANGED -> ev.params.firstOrNull()?.toInt()?.let { refresh(it) }
+                        EventCode.OBJECT_ADDED -> ev.params.firstOrNull()?.let { loadLastShot(c, it) }
+                    }
                 }
             }
         }
@@ -112,13 +116,16 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             if (!_state.value.liveOn) throw e
             // Some bodies can't shoot during live view: pause it, shoot, resume.
             stopLiveInternal()
-            camera.captureToCard()
-            startLiveInternal()
+            try {
+                camera.captureToCard()
+            } finally {
+                runCatching { startLiveInternal() }
+            }
         }
     }
 
     private var liveJob: Job? = null
-    private val buffers = arrayOfNulls<Bitmap>(2)
+    private val buffers = arrayOfNulls<Bitmap>(3)
     private var bufIndex = 0
 
     fun startLive() {
@@ -132,7 +139,14 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun startLiveInternal() {
         val camera = c().camera
-        camera.startLiveView()
+        try {
+            camera.startLiveView()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            runCatching { camera.endLiveView() }
+            throw e
+        }
         _state.update { it.copy(liveOn = true) }
         liveJob = viewModelScope.launch(Dispatchers.Default) {
             var failures = 0
@@ -148,7 +162,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                     throw e
                 } catch (e: Exception) {
                     if (++failures >= 5) {
-                        _state.update { it.copy(liveOn = false, message = e.message ?: e.javaClass.simpleName) }
+                        liveJob = null
+                        _state.update { it.copy(liveOn = false, frame = null, message = e.message ?: e.javaClass.simpleName) }
+                        runCatching { camera.endLiveView() }
                         break
                     }
                     delay(100)
@@ -175,7 +191,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Decodes into one of two reusable bitmaps so a frame never overwrites the one on screen. */
+    /** Decodes into one of three reusable bitmaps so a frame never overwrites one still being drawn. */
     private fun decode(jpeg: ByteArray): Bitmap? {
         val opts = BitmapFactory.Options().apply { inMutable = true }
         val target = buffers[bufIndex]
@@ -187,7 +203,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts)
         } ?: return null
         buffers[bufIndex] = bmp
-        bufIndex = 1 - bufIndex
+        bufIndex = (bufIndex + 1) % buffers.size
         return bmp
     }
 
@@ -205,7 +221,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         liveJob?.cancel()
         val camera = client?.camera
         if (_state.value.liveOn && camera != null) {
-            // Best effort: the mirror stays up and drains the battery otherwise.
+            // Best effort and must outlive this ViewModel: the mirror stays up and drains the battery otherwise.
             kotlinx.coroutines.GlobalScope.launch { runCatching { camera.endLiveView() } }
         }
     }
