@@ -80,7 +80,7 @@ private sealed interface GridEntry {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, vm: GalleryViewModel = viewModel()) {
+fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, onRemote: () -> Unit, vm: GalleryViewModel = viewModel()) {
     val state by vm.state.collectAsState()
     val downloaded by vm.queue.downloaded.collectAsState()
     val dl by vm.queue.state.collectAsState()
@@ -162,6 +162,7 @@ fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, vm: G
                         TextButton(onClick = { ensureNotifications(); vm.downloadNew() }, enabled = !state.loading) {
                             Text(stringResource(R.string.download_new))
                         }
+                        TextButton(onClick = onRemote) { Text(stringResource(R.string.remote)) }
                         TextButton(onClick = { showOptions = true }) { Text(stringResource(R.string.options)) }
                         TextButton(onClick = onDisconnect) { Text(stringResource(R.string.disconnect)) }
                     } else {

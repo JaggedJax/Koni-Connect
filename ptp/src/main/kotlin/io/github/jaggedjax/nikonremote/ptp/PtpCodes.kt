@@ -80,3 +80,14 @@ object DevicePropCode {
     const val EXPOSURE_INDEX = 0x500F // ISO
     const val EXPOSURE_BIAS_COMPENSATION = 0x5010
 }
+
+/** Properties shown on the remote-shooting screen, in display order. */
+val REMOTE_PROPS = listOf(
+    DevicePropCode.EXPOSURE_PROGRAM_MODE,
+    DevicePropCode.F_NUMBER,
+    DevicePropCode.EXPOSURE_TIME,
+    DevicePropCode.EXPOSURE_INDEX,
+    DevicePropCode.EXPOSURE_BIAS_COMPENSATION,
+    DevicePropCode.WHITE_BALANCE,
+    DevicePropCode.FOCUS_MODE,
+)
