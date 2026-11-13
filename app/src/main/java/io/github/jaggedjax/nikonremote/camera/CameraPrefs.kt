@@ -25,7 +25,13 @@ class CameraPrefs(context: Context) {
         get() = prefs.getString(KEY_PASS, "") ?: ""
         set(v) = prefs.edit().putString(KEY_PASS, v).apply()
 
+    /** How the last connection was made: "usb", or a [JoinMode] name. Empty if never connected. */
+    var lastMethod: String
+        get() = prefs.getString(KEY_METHOD, "") ?: ""
+        set(v) = prefs.edit().putString(KEY_METHOD, v).apply()
+
     private companion object {
+        const val KEY_METHOD = "last_method"
         const val KEY_GUID = "guid"
         const val KEY_SSID = "ssid"
         const val KEY_PASS = "passphrase"

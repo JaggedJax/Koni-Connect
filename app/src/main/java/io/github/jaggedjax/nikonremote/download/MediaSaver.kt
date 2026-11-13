@@ -18,8 +18,8 @@ class PendingMedia(val out: OutputStream, private val onCommit: () -> Uri, priva
     fun abort() { runCatching { out.close() }; onAbort() }
 }
 
-/** Saves camera files into the shared Pictures/Movies folders under NikonRemote. */
-class MediaSaver(private val context: Context, private val folder: () -> String = { FOLDER }) {
+/** Saves camera files into the shared Pictures/Movies folders, under the subfolder [folder] returns. */
+class MediaSaver(private val context: Context, private val folder: () -> String = { DEFAULT_FOLDER }) {
     private val resolver = context.contentResolver
 
     fun open(item: CardItem): PendingMedia =
@@ -87,8 +87,6 @@ class MediaSaver(private val context: Context, private val folder: () -> String 
         item.captured?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()
 
     companion object {
-        const val FOLDER = "NikonRemote"
-
         fun mimeType(item: CardItem): String = when (item.filename.substringAfterLast('.', "").lowercase()) {
             "nef", "nrw" -> "image/x-nikon-nef"
             "mp4" -> "video/mp4"

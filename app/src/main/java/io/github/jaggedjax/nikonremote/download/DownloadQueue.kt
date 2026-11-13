@@ -3,6 +3,7 @@ package io.github.jaggedjax.nikonremote.download
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import io.github.jaggedjax.nikonremote.settings.AppLog
 import java.io.File
 import java.io.FileOutputStream
 import androidx.core.content.ContextCompat
@@ -153,6 +154,7 @@ class DownloadQueue(
             job.result?.cancel()
             throw e
         } catch (e: Exception) {
+            AppLog.add("Download failed: ${item.filename}: $e")
             _state.update { it.copy(failed = it.failed + 1, error = e.message ?: e.javaClass.simpleName) }
             job.result?.completeExceptionally(e)
         }
