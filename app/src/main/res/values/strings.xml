@@ -1,3 +1,14 @@
 <resources>
     <string name="app_name">Nikon Remote</string>
+    <string name="connect_instructions">On the camera: Setup menu → Wi-Fi → Network connection → Enable. Then join the camera from this app, or join it yourself in system Wi-Fi settings.</string>
+    <string name="ssid_label">Camera SSID (blank = any Nikon_WU2_…)</string>
+    <string name="passphrase_label">Passphrase (if set on camera)</string>
+    <string name="join_and_connect">Join camera Wi-Fi &amp; connect</string>
+    <string name="connect_joined">Connect (already on camera Wi-Fi)</string>
+    <string name="disconnect">Disconnect</string>
+    <string name="state_idle">Not connected</string>
+    <string name="state_joining">Joining camera Wi-Fi…</string>
+    <string name="state_connecting">Connecting to camera…</string>
+    <string name="state_connected">Connected: %1$s (serial %2$s)</string>
+    <string name="state_disconnected">Disconnected</string>
 </resources>

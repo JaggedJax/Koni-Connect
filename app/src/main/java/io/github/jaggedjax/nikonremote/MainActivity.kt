@@ -13,7 +13,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             NikonRemoteTheme {
-                NikonRemoteApp()
+                NikonRemoteApp((application as NikonRemoteApplication).connectionManager)
             }
         }
     }
