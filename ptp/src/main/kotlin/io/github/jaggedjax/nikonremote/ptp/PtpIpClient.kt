@@ -1,0 +1,115 @@
+package io.github.jaggedjax.nikonremote.ptp
+
+import java.security.SecureRandom
+import javax.net.SocketFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+sealed interface ConnectionState {
+    data object Disconnected : ConnectionState
+    data object Connecting : ConnectionState
+    data object Connected : ConnectionState
+    data class Failed(val cause: Throwable) : ConnectionState
+}
+
+/**
+ * A live PTP/IP connection: handshake, session, keep-alive and merged event stream.
+ * Create with [connect]; no automatic reconnects.
+ */
+class PtpIpClient private constructor(
+    private val transport: PtpIpTransport,
+    val session: PtpSession,
+    val deviceInfo: DeviceInfo,
+    private val keepAliveMs: Long,
+) {
+    val camera = NikonCamera(session)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Connected)
+    private val _events = MutableSharedFlow<PtpEvent>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    val state: StateFlow<ConnectionState> = _state.asStateFlow()
+
+    /** Camera-pushed events (event socket) merged with those found by polling CheckEvent. */
+    val events: Flow<PtpEvent> = _events.asSharedFlow()
+
+    private var keepAlive: Job? = null
+
+    private fun start() {
+        scope.launch { transport.events.collect { _events.tryEmit(it) } }
+        scope.launch {
+            val cause = transport.closedSignal.await()
+            if (_state.value == ConnectionState.Connected) {
+                _state.value = if (cause != null) ConnectionState.Failed(cause) else ConnectionState.Disconnected
+            }
+            scope.cancel()
+        }
+        keepAlive = scope.launch {
+            val canPoll = OpCode.NIKON_CHECK_EVENT in deviceInfo.operationsSupported
+            while (true) {
+                delay(keepAliveMs)
+                try {
+                    if (canPoll) camera.checkEvents().forEach { _events.tryEmit(it) } else camera.deviceReady(retries = 1)
+                } catch (e: PtpResponseException) {
+                    // Camera answered, so it is still alive (e.g. busy).
+                } catch (e: Exception) {
+                    // Transport failure already reported through closedSignal.
+                    return@launch
+                }
+            }
+        }
+    }
+
+    /** CloseSession, then close the event socket, then the command socket. */
+    suspend fun disconnect() {
+        if (_state.value != ConnectionState.Connected) return
+        _state.value = ConnectionState.Disconnected
+        keepAlive?.cancel()
+        withContext(NonCancellable) {
+            withTimeoutOrNull(2_000) { runCatching { session.closeSession() } }
+            transport.close()
+        }
+        scope.cancel()
+    }
+
+    companion object {
+        const val DEFAULT_KEEP_ALIVE_MS = 5_000L
+
+        /** Random 16-byte GUID; generate once and persist it. */
+        fun newGuid(): ByteArray = ByteArray(16).also { SecureRandom().nextBytes(it) }
+
+        suspend fun connect(
+            guid: ByteArray,
+            friendlyName: String,
+            host: String = PtpIp.DEFAULT_CAMERA_HOST,
+            port: Int = PtpIp.DEFAULT_PORT,
+            socketFactory: SocketFactory = SocketFactory.getDefault(),
+            keepAliveMs: Long = DEFAULT_KEEP_ALIVE_MS,
+        ): PtpIpClient {
+            val transport = PtpIpTransport.connect(guid, friendlyName, host, port, socketFactory)
+            try {
+                val session = PtpSession(transport)
+                session.openSession()
+                val info = session.getDeviceInfo()
+                return PtpIpClient(transport, session, info, keepAliveMs).also { it.start() }
+            } catch (e: Throwable) {
+                transport.close()
+                throw e
+            }
+        }
+    }
+}
