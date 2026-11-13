@@ -20,7 +20,7 @@ being implemented. See the roadmap in **[docs/IMPLEMENTATION_GUIDE.md](docs/IMPL
 
 ## Building
 
-Requirements: JDK 17+, Android SDK (platform 36). Point Gradle at the SDK via
+Requirements: JDK 17+, Android SDK (platform 37). Point Gradle at the SDK via
 `local.properties` (`sdk.dir=...`) or `ANDROID_HOME`.
 
 ```bash

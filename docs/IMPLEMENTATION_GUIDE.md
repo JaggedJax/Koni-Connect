@@ -67,7 +67,7 @@ PTP/IP packets. Design the code so only the transport layer differs (Phase 9).
 
 ## Phase 1 — Project setup (done in this repo)
 
-**1.1 Toolchain.** JDK 17+, Android SDK (platform 36, build-tools 36), Android Studio optional.
+**1.1 Toolchain.** JDK 17+, Android SDK (platform 37, build-tools 36), Android Studio optional.
 Create `local.properties` with `sdk.dir=/path/to/Android/Sdk` or set `ANDROID_HOME`.
 
 **1.2 Build stack.** Gradle 9.9.1 (wrapper, checksum-pinned), Android Gradle Plugin 9.5
