@@ -42,6 +42,7 @@ fun NikonRemoteApp(manager: CameraConnectionManager) {
     val state by manager.state.collectAsState()
     var ssid by remember { mutableStateOf(manager.prefs.ssid) }
     var passphrase by remember { mutableStateOf(manager.prefs.passphrase) }
+    var remote by remember { mutableStateOf(false) }
     val busy = state is ConnectionState.JoiningWifi || state is ConnectionState.Connecting
     val connected = state is ConnectionState.Connected
     val canJoin = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
@@ -55,7 +56,8 @@ fun NikonRemoteApp(manager: CameraConnectionManager) {
     }
 
     (state as? ConnectionState.Connected)?.let {
-        GalleryScreen(it.serial, it.model, onDisconnect = manager::disconnect)
+        if (remote) RemoteScreen(onBack = { remote = false })
+        else GalleryScreen(it.serial, it.model, onDisconnect = manager::disconnect, onRemote = { remote = true })
         return
     }
 

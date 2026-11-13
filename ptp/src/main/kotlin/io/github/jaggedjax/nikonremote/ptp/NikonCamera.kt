@@ -44,4 +44,22 @@ class NikonCamera(val session: PtpSession) {
     suspend fun captureToSdram() {
         session.transact(OpCode.NIKON_INITIATE_CAPTURE_REC_IN_SDRAM, 0xFFFFFFFFL)
     }
+
+    /** Shoots to the memory card (InitiateCapture 0,0) and waits until the camera is ready again. */
+    suspend fun captureToCard() {
+        session.transact(OpCode.INITIATE_CAPTURE, 0, 0)
+        deviceReady(retries = 200)
+    }
+
+    /** Runs AfDrive; false when the camera could not focus. */
+    suspend fun autofocus(): Boolean {
+        val res = session.transactRaw(PtpOperation(OpCode.NIKON_AF_DRIVE))
+        if (res.responseCode != ResponseCode.OK) return false
+        return try {
+            deviceReady()
+            true
+        } catch (e: PtpResponseException) {
+            false
+        }
+    }
 }

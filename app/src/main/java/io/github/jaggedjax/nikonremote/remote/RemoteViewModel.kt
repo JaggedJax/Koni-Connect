@@ -1,0 +1,124 @@
+package io.github.jaggedjax.nikonremote.remote
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import io.github.jaggedjax.nikonremote.NikonRemoteApplication
+import io.github.jaggedjax.nikonremote.ptp.DevicePropCode
+import io.github.jaggedjax.nikonremote.ptp.DevicePropDesc
+import io.github.jaggedjax.nikonremote.ptp.EventCode
+import io.github.jaggedjax.nikonremote.ptp.PtpIpClient
+import io.github.jaggedjax.nikonremote.ptp.REMOTE_PROPS
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class RemoteState(
+    val props: Map<Int, DevicePropDesc> = emptyMap(),
+    val battery: Int? = null,
+    val busy: Boolean = false,
+    val message: String? = null,
+    val focusFailed: Boolean = false,
+    val lastShot: Bitmap? = null,
+)
+
+class RemoteViewModel(app: Application) : AndroidViewModel(app) {
+    private val manager = (app as NikonRemoteApplication).connectionManager
+    private val _state = MutableStateFlow(RemoteState())
+    val state: StateFlow<RemoteState> = _state.asStateFlow()
+
+    private val client: PtpIpClient? get() = manager.client
+
+    init {
+        refreshAll()
+        viewModelScope.launch {
+            val c = client ?: return@launch
+            c.events.collect { ev ->
+                when (ev.code) {
+                    EventCode.DEVICE_PROP_CHANGED -> ev.params.firstOrNull()?.toInt()?.let { refresh(it) }
+                    EventCode.OBJECT_ADDED -> ev.params.firstOrNull()?.let { loadLastShot(c, it) }
+                }
+            }
+        }
+    }
+
+    fun refreshAll() {
+        viewModelScope.launch {
+            (REMOTE_PROPS + DevicePropCode.BATTERY_LEVEL).forEach { refresh(it) }
+        }
+    }
+
+    private suspend fun refresh(code: Int) {
+        val c = client ?: return
+        if (code !in REMOTE_PROPS && code != DevicePropCode.BATTERY_LEVEL) return
+        if (code !in c.deviceInfo.propertiesSupported) return
+        try {
+            val desc = c.session.getPropDesc(code)
+            _state.update {
+                if (code == DevicePropCode.BATTERY_LEVEL) it.copy(battery = (desc.currentValue as? Number)?.toInt())
+                else it.copy(props = it.props + (code to desc))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Unsupported in the current mode; leave the control hidden.
+        }
+    }
+
+    private suspend fun loadLastShot(c: PtpIpClient, handle: Long) {
+        val bmp = try {
+            withContext(Dispatchers.IO) {
+                val bytes = c.session.getThumb(handle)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        if (bmp != null) _state.update { it.copy(lastShot = bmp) }
+    }
+
+    fun setProp(code: Int, value: Any) {
+        val desc = _state.value.props[code] ?: return
+        run {
+            c().session.setPropValue(code, desc.dataType, value)
+            c().camera.deviceReady()
+            refresh(code)
+        }
+    }
+
+    fun capture() = run { c().camera.captureToCard() }
+
+    fun autofocus() {
+        _state.update { it.copy(focusFailed = false) }
+        run { if (!c().camera.autofocus()) _state.update { it.copy(focusFailed = true) } }
+    }
+
+    fun dismissMessage() = _state.update { it.copy(message = null, focusFailed = false) }
+
+    private fun c() = client ?: throw IllegalStateException("Not connected")
+
+    private fun run(block: suspend () -> Unit) {
+        if (_state.value.busy) return
+        _state.update { it.copy(busy = true, message = null) }
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(message = e.message ?: e.javaClass.simpleName) }
+            } finally {
+                _state.update { it.copy(busy = false) }
+            }
+        }
+    }
+}
