@@ -34,7 +34,7 @@ class ObjectDownloaderTest {
     @Test fun streamsSmallFiles() = runTest {
         val out = ByteArrayOutputStream()
         val last = LongArray(1)
-        val n = ObjectDownloader(PtpSession(FileTransport(file))).download(1, 1000, out) { d, _ -> last[0] = d }
+        val n = ObjectDownloader(PtpSession(FileTransport(file))).download(1, 1000, out, onProgress = { d, _ -> last[0] = d })
         assertEquals(1000, n)
         assertEquals(1000, last[0])
         assertContentEquals(file, out.toByteArray())
@@ -46,5 +46,14 @@ class ObjectDownloaderTest {
         ObjectDownloader(PtpSession(t), streamLimit = 10, rangeSize = 300).download(1, 1000, out)
         assertEquals(4, t.partialCalls)
         assertContentEquals(file, out.toByteArray())
+    }
+
+    @Test fun resumesFromOffset() = runTest {
+        val t = FileTransport(file)
+        val out = ByteArrayOutputStream()
+        val n = ObjectDownloader(PtpSession(t)).download(1, 1000, out, startOffset = 400)
+        assertEquals(1000, n)
+        assertEquals(1, t.partialCalls)
+        assertContentEquals(file.copyOfRange(400, 1000), out.toByteArray())
     }
 }

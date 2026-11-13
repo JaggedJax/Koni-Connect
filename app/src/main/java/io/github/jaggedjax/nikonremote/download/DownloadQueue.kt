@@ -3,6 +3,8 @@ package io.github.jaggedjax.nikonremote.download
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import java.io.File
+import java.io.FileOutputStream
 import androidx.core.content.ContextCompat
 import io.github.jaggedjax.nikonremote.camera.CameraConnectionManager
 import io.github.jaggedjax.nikonremote.camera.ConnectionState
@@ -65,7 +67,7 @@ class DownloadQueue(
 
     suspend fun attach(serial: String) {
         if (this.serial == serial) return
-        val saved = withContext(Dispatchers.IO) { db.downloads(serial) }
+        val saved = withContext(Dispatchers.IO) { prunePartials(); db.downloads(serial) }
         this.serial = serial
         uris.clear(); uris.putAll(saved)
         _downloaded.value = saved.keys
@@ -111,17 +113,27 @@ class DownloadQueue(
             val client = manager.client ?: throw IllegalStateException("Camera disconnected")
             val serial = client.deviceInfo.serialNumber
             attach(serial)
-            val media = saver.open(item)
-            val uri = try {
-                withContext(Dispatchers.IO) {
-                    ObjectDownloader(client.session).download(item.handle, item.size, media.out) { d, t ->
-                        _state.update { it.copy(done = d, total = t) }
+            val part = partialFile(serial, item)
+            val uri = withContext(Dispatchers.IO) {
+                // Bytes already on disk from an interrupted attempt are kept and continued.
+                var have = if (part.exists()) part.length() else 0L
+                if (have > item.size) { part.delete(); have = 0 }
+                FileOutputStream(part, true).use { out ->
+                    if (have < item.size || item.size <= 0) {
+                        _state.update { it.copy(done = have, total = item.size) }
+                        ObjectDownloader(client.session).download(item.handle, item.size, out, have) { d, t ->
+                            _state.update { it.copy(done = d, total = t) }
+                        }
                     }
                 }
-                media.commit()
-            } catch (e: Throwable) {
-                media.abort()
-                throw e
+                val media = saver.open(item)
+                try {
+                    part.inputStream().use { it.copyTo(media.out) }
+                    media.commit()
+                } catch (e: Throwable) {
+                    media.abort()
+                    throw e
+                }.also { part.delete() }
             }
             withContext(Dispatchers.IO) { db.markDownloaded(serial, item.key, uri.toString()) }
             uris[item.key] = uri.toString()
@@ -136,6 +148,17 @@ class DownloadQueue(
             _state.update { it.copy(failed = it.failed + 1, error = e.message ?: e.javaClass.simpleName) }
             job.result?.completeExceptionally(e)
         }
+    }
+
+    private fun partialFile(serial: String, item: CardItem): File {
+        val dir = File(app.filesDir, "partial").apply { mkdirs() }
+        return File(dir, (serial + "_" + item.key).replace(Regex("[^A-Za-z0-9._-]"), "_") + ".part")
+    }
+
+    /** Drops partial files for cards or photos that were never retried. */
+    private fun prunePartials() {
+        val cutoff = System.currentTimeMillis() - 7L * 24 * 3600 * 1000
+        File(app.filesDir, "partial").listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
     }
 
     private suspend fun deleteFromCamera(item: CardItem) {
