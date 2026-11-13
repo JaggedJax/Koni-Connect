@@ -5,9 +5,12 @@ import io.github.jaggedjax.nikonremote.camera.CameraConnectionManager
 import io.github.jaggedjax.nikonremote.download.DownloadPrefs
 import io.github.jaggedjax.nikonremote.download.DownloadQueue
 import io.github.jaggedjax.nikonremote.gallery.CatalogDb
+import io.github.jaggedjax.nikonremote.settings.AppPrefs
 
 class NikonRemoteApplication : Application() {
     lateinit var connectionManager: CameraConnectionManager
+        private set
+    lateinit var appPrefs: AppPrefs
         private set
     lateinit var catalog: CatalogDb
         private set
@@ -16,6 +19,7 @@ class NikonRemoteApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        appPrefs = AppPrefs(this)
         connectionManager = CameraConnectionManager(this)
         catalog = CatalogDb(this)
         downloadQueue = DownloadQueue(this, connectionManager, catalog, DownloadPrefs(this))

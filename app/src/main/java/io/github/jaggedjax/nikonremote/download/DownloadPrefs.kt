@@ -23,10 +23,21 @@ class DownloadPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_DELETE, false)
         set(v) = prefs.edit().putBoolean(KEY_DELETE, v).apply()
 
+    /** Subfolder under Pictures/ and Movies/ that downloads go into. */
+    var folder: String
+        get() = sanitizeFolder(prefs.getString(KEY_FOLDER, null))
+        set(v) = prefs.edit().putString(KEY_FOLDER, sanitizeFolder(v)).apply()
+
     fun accepts(item: CardItem) = mode.accepts(item.kind)
 
     private companion object {
         const val KEY_MODE = "mode"
         const val KEY_DELETE = "delete_after"
+        const val KEY_FOLDER = "folder"
     }
 }
+
+const val DEFAULT_FOLDER = "NikonRemote"
+
+fun sanitizeFolder(raw: String?): String =
+    raw.orEmpty().replace(Regex("[^A-Za-z0-9 _.-]"), "").trim().trim('.').ifEmpty { DEFAULT_FOLDER }

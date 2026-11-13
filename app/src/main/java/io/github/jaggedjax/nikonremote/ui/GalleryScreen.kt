@@ -61,6 +61,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.jaggedjax.nikonremote.R
@@ -80,13 +83,13 @@ private sealed interface GridEntry {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, onRemote: () -> Unit, vm: GalleryViewModel = viewModel()) {
+fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, onRemote: () -> Unit, onSettings: () -> Unit, vm: GalleryViewModel = viewModel()) {
     val state by vm.state.collectAsState()
     val downloaded by vm.queue.downloaded.collectAsState()
     val dl by vm.queue.state.collectAsState()
+    val status by vm.status.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var showOptions by remember { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
     var shareError by remember { mutableStateOf<String?>(null) }
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -147,8 +150,6 @@ fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, onRem
         return
     }
 
-    if (showOptions) OptionsDialog(vm) { showOptions = false }
-
     Scaffold(
         topBar = {
             TopAppBar(
@@ -163,7 +164,7 @@ fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, onRem
                             Text(stringResource(R.string.download_new))
                         }
                         TextButton(onClick = onRemote) { Text(stringResource(R.string.remote)) }
-                        TextButton(onClick = { showOptions = true }) { Text(stringResource(R.string.options)) }
+                        TextButton(onClick = onSettings) { Text(stringResource(R.string.settings)) }
                         TextButton(onClick = onDisconnect) { Text(stringResource(R.string.disconnect)) }
                     } else {
                         TextButton(onClick = { ensureNotifications(); vm.download(selected.toList()); selected.clear() }) {
@@ -183,6 +184,9 @@ fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, onRem
                 GalleryFilter.entries.forEach { f ->
                     FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(filterLabel(f)) })
                 }
+            }
+            status.summary(context)?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
             }
             if (dl.active) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
@@ -245,55 +249,6 @@ fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, onRem
     }
 }
 
-@Composable
-private fun OptionsDialog(vm: GalleryViewModel, onDismiss: () -> Unit) {
-    val prefs = vm.queue.prefs
-    var mode by remember { mutableStateOf(prefs.mode) }
-    var delete by remember { mutableStateOf(prefs.deleteAfter) }
-    var confirm by remember { mutableStateOf(false) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) } },
-        title = { Text(stringResource(R.string.options)) },
-        text = {
-            Column {
-                Text(stringResource(R.string.download_new_files), style = MaterialTheme.typography.titleSmall)
-                FileMode.entries.forEach { m ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = mode == m, onClick = { mode = m; prefs.mode = m })
-                        Text(
-                            stringResource(
-                                when (m) {
-                                    FileMode.BOTH -> R.string.mode_both
-                                    FileMode.JPEG_ONLY -> R.string.mode_jpeg
-                                    FileMode.RAW_ONLY -> R.string.mode_raw
-                                },
-                            ),
-                        )
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp)) {
-                    Text(stringResource(R.string.delete_after), modifier = Modifier.weight(1f))
-                    Switch(checked = delete, onCheckedChange = { if (it) confirm = true else { delete = false; prefs.deleteAfter = false } })
-                }
-            }
-        },
-    )
-    if (confirm) {
-        AlertDialog(
-            onDismissRequest = { confirm = false },
-            title = { Text(stringResource(R.string.delete_after)) },
-            text = { Text(stringResource(R.string.delete_after_warning)) },
-            confirmButton = {
-                TextButton(onClick = { delete = true; prefs.deleteAfter = true; confirm = false }) {
-                    Text(stringResource(R.string.enable))
-                }
-            },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.cancel)) } },
-        )
-    }
-}
-
 private fun toggle(list: MutableList<String>, key: String) { if (!list.remove(key)) list.add(key) }
 
 @Composable
@@ -314,14 +269,27 @@ private fun Cell(item: CardItem, vm: GalleryViewModel, selected: Boolean, saved:
     val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, item.key) {
         value = vm.thumbnail(item)?.asImageBitmap()
     }
+    val kind = when (item.kind) { MediaKind.JPEG -> "JPEG"; MediaKind.RAW -> "RAW"; MediaKind.VIDEO -> "video" }
+    val cellLabel = "${item.filename}, $kind"
+    val state = listOfNotNull(
+        if (selected) stringResource(R.string.a11y_selected) else null,
+        if (saved) stringResource(R.string.a11y_downloaded) else null,
+    ).joinToString(", ")
     Box(
         Modifier
             .aspectRatio(1f)
             .clip(RoundedCornerShape(4.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+            .semantics(mergeDescendants = true) {
+                contentDescription = cellLabel
+                stateDescription = state
+            }
+            .combinedClickable(
+                onClick = onClick, onLongClick = onLongClick,
+                onLongClickLabel = stringResource(R.string.a11y_select),
+            ),
     ) {
-        bitmap?.let { Image(it, item.filename, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         Badge(
             when (item.kind) { MediaKind.JPEG -> "JPEG"; MediaKind.RAW -> "RAW"; MediaKind.VIDEO -> "VIDEO" },
             Modifier.align(Alignment.TopStart),

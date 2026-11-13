@@ -47,7 +47,7 @@ class DownloadQueue(
     private class Task(val item: CardItem, val result: CompletableDeferred<Uri>? = null, val fromQueue: Boolean = false)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val saver = MediaSaver(app)
+    private val saver = MediaSaver(app) { prefs.folder }
     private val pending = ArrayDeque<Task>()
     private var worker: Job? = null
     private var serial: String? = null

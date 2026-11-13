@@ -8,6 +8,10 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import io.github.jaggedjax.nikonremote.settings.ThemeMode
 import io.github.jaggedjax.nikonremote.ui.NikonRemoteApp
 import io.github.jaggedjax.nikonremote.ui.theme.NikonRemoteTheme
 
@@ -17,8 +21,14 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         if (savedInstanceState == null) handleUsb(intent)
         setContent {
-            NikonRemoteTheme {
-                NikonRemoteApp((application as NikonRemoteApplication).connectionManager)
+            val app = application as NikonRemoteApplication
+            val theme by app.appPrefs.theme.collectAsState()
+            NikonRemoteTheme(darkTheme = when (theme) {
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }) {
+                NikonRemoteApp(app.connectionManager, app.appPrefs)
             }
         }
     }

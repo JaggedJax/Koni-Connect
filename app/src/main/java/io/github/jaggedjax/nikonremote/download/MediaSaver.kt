@@ -19,7 +19,7 @@ class PendingMedia(val out: OutputStream, private val onCommit: () -> Uri, priva
 }
 
 /** Saves camera files into the shared Pictures/Movies folders under NikonRemote. */
-class MediaSaver(private val context: Context) {
+class MediaSaver(private val context: Context, private val folder: () -> String = { FOLDER }) {
     private val resolver = context.contentResolver
 
     fun open(item: CardItem): PendingMedia =
@@ -35,7 +35,7 @@ class MediaSaver(private val context: Context) {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, item.filename)
             put(MediaStore.MediaColumns.MIME_TYPE, mimeType(item))
-            put(MediaStore.MediaColumns.RELATIVE_PATH, (if (video) "Movies/" else "Pictures/") + FOLDER)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, (if (video) "Movies/" else "Pictures/") + folder())
             put(MediaStore.MediaColumns.IS_PENDING, 1)
             dateTaken(item)?.let { put(MediaStore.MediaColumns.DATE_TAKEN, it) }
         }
@@ -60,7 +60,7 @@ class MediaSaver(private val context: Context) {
     private fun openLegacy(item: CardItem): PendingMedia {
         val video = item.kind == MediaKind.VIDEO
         val root = Environment.getExternalStoragePublicDirectory(if (video) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES)
-        val dir = File(root, FOLDER).apply { mkdirs() }
+        val dir = File(root, folder()).apply { mkdirs() }
         var file = File(dir, item.filename)
         var n = 1
         while (file.exists()) {

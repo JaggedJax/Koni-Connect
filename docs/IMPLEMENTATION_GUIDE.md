@@ -435,6 +435,8 @@ Weblate (free for FOSS).
 email/no-network mode if needed.
 10.8 Real app icon and screenshots in `fastlane/metadata/android/en-US/images/phoneScreenshots/`.
 
+Implemented: `SettingsScreen` (download folder name under Pictures/Movies, file-type filter, delete-after-download, theme, keep screen on during live view, auto-connect on launch, auto-reconnect), replacing the gallery options dialog; `AppPrefs`; auto-reconnect retries the last connection every 5 s while the app is foregrounded (`CameraConnectionManager.reconnect`); battery and card free-space line on the gallery (polled every 30 s); content descriptions/state descriptions on grid cells and 48dp targets in settings; strings in `strings.xml`; in-memory `AppLog` with a "Copy log" button (no SDKs, no network). Not done: GPS geotagging (10.4), real icon/screenshots (10.8), Weblate setup. Not yet tried on a device.
+
 ---
 
 ## Phase 11 — Testing strategy
