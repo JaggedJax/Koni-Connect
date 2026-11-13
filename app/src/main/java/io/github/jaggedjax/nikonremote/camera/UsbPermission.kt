@@ -20,6 +20,8 @@ suspend fun UsbManager.awaitPermission(context: Context, device: UsbDevice): Boo
     return suspendCancellableCoroutine { cont ->
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
+                val granted = intent.getParcelableExtraCompat<UsbDevice>(UsbManager.EXTRA_DEVICE)
+                if (granted != null && granted.deviceName != device.deviceName) return
                 runCatching { c.unregisterReceiver(this) }
                 if (cont.isActive) cont.resume(intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false))
             }
@@ -27,10 +29,14 @@ suspend fun UsbManager.awaitPermission(context: Context, device: UsbDevice): Boo
         ContextCompat.registerReceiver(context, receiver, IntentFilter(ACTION), ContextCompat.RECEIVER_NOT_EXPORTED)
         cont.invokeOnCancellation { runCatching { context.unregisterReceiver(receiver) } }
         // Must be mutable so the system can add the grant extras.
-        val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
         requestPermission(
             device,
             PendingIntent.getBroadcast(context, 0, Intent(ACTION).setPackage(context.packageName), flags),
         )
     }
 }
+
+private inline fun <reified T : android.os.Parcelable> Intent.getParcelableExtraCompat(name: String): T? =
+    if (Build.VERSION.SDK_INT >= 33) getParcelableExtra(name, T::class.java)
+    else @Suppress("DEPRECATION") getParcelableExtra(name)

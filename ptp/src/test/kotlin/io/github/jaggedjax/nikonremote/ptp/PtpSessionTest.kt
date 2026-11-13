@@ -11,6 +11,7 @@ private class FakeTransport(val handler: (PtpOperation) -> PtpResult) : PtpTrans
     val tids = mutableListOf<Long>()
     var sent: ByteArray? = null
     override val events: Flow<PtpEvent> = emptyFlow()
+    override val closedSignal = kotlinx.coroutines.CompletableDeferred<Throwable?>()
     override suspend fun transact(op: PtpOperation, transactionId: Long, dataOut: ByteArray?, sink: DataSink?): PtpResult {
         tids += transactionId
         sent = dataOut

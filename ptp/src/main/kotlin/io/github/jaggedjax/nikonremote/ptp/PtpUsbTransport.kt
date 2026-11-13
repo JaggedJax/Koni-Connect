@@ -94,8 +94,13 @@ class PtpUsbTransport(private val io: UsbEndpoints) : PtpTransport {
                     sawData = true
                     if (sink == null) data = ByteArrayOutputStream(bodyLen.coerceIn(0, MAX_PREALLOC).toInt())
                     var received = 0L
+                    var empty = 0
                     while (received < bodyLen) {
                         val chunk = readSome(minOf(bodyLen - received, CHUNK).toInt())
+                        if (chunk.isEmpty()) {
+                            if (++empty > MAX_EMPTY_READS) throw IOException("Unexpected empty USB reads")
+                            continue
+                        }
                         if (sink != null) sink.onData(chunk, received, bodyLen) else data?.write(chunk)
                         received += chunk.size
                     }
@@ -128,7 +133,7 @@ class PtpUsbTransport(private val io: UsbEndpoints) : PtpTransport {
     /** Returns 1..max bytes, reading from USB only when no leftover is buffered. */
     private fun readSome(max: Int): ByteArray {
         if (pending.isEmpty()) {
-            val n = io.bulkRead(readBuf, TIMEOUT_MS)
+            val n = io.bulkRead(readBuf, READ_TIMEOUT_MS)
             if (n < 0) throw IOException("USB read failed")
             pending = readBuf.copyOf(n)
             if (n == 0) return pending // zero-length packet terminating a transfer
@@ -146,7 +151,7 @@ class PtpUsbTransport(private val io: UsbEndpoints) : PtpTransport {
         while (got < n) {
             val chunk = readSome(n - got)
             if (chunk.isEmpty()) {
-                if (++zeroReads > 8) throw IOException("Unexpected empty USB reads")
+                if (++zeroReads > MAX_EMPTY_READS) throw IOException("Unexpected empty USB reads")
                 continue
             }
             chunk.copyInto(out, got)
@@ -188,6 +193,9 @@ class PtpUsbTransport(private val io: UsbEndpoints) : PtpTransport {
         private const val MAX_PREALLOC = 16L * 1024 * 1024
         private const val MAX_CONTAINER = 0x7FFFFFFFL
         const val TIMEOUT_MS = 10_000
+        /** Responses can lag (long exposures, AF), so reads wait longer than writes. */
+        const val READ_TIMEOUT_MS = 60_000
+        private const val MAX_EMPTY_READS = 8
         private const val EVENT_POLL_MS = 1_000
     }
 }

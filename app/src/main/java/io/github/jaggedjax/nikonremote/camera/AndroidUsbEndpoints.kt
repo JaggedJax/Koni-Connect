@@ -40,9 +40,12 @@ class AndroidUsbEndpoints private constructor(
 
     override fun interruptRead(buf: ByteArray, timeoutMs: Int): Int {
         val ep = intrIn ?: run { Thread.sleep(timeoutMs.toLong()); return -1 }
+        val start = System.nanoTime()
         val n = conn.bulkTransfer(ep, buf, buf.size, timeoutMs)
         if (closed) throw IOException("USB closed")
-        return n // -1 on timeout; detach surfaces through bulk transfers
+        // -1 is both timeout and error; an early return means the device is gone.
+        if (n < 0 && (System.nanoTime() - start) / 1_000_000 < timeoutMs / 2) throw IOException("USB interrupt read failed")
+        return n
     }
 
     override fun close() {
@@ -56,8 +59,7 @@ class AndroidUsbEndpoints private constructor(
         private const val MAX_WRITE = 16 * 1024
 
         fun isCamera(d: UsbDevice) =
-            d.vendorId == PtpUsb.NIKON_VENDOR_ID ||
-                (0 until d.interfaceCount).any { d.getInterface(it).interfaceClass == PtpUsb.CLASS_STILL_IMAGE }
+            (0 until d.interfaceCount).any { d.getInterface(it).interfaceClass == PtpUsb.CLASS_STILL_IMAGE }
 
         /** Opens [device] (permission must already be granted) and claims its PTP interface. */
         fun open(manager: UsbManager, device: UsbDevice): AndroidUsbEndpoints {

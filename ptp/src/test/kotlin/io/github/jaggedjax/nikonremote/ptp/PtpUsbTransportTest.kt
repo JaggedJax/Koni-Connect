@@ -29,7 +29,7 @@ private class FakeUsb(private val reply: (PtpUsb.Container, ByteArray?) -> List<
     }
 
     override fun bulkRead(buf: ByteArray, timeoutMs: Int): Int {
-        val p = inQueue.poll(timeoutMs.toLong(), java.util.concurrent.TimeUnit.MILLISECONDS) ?: throw IOException("timeout")
+        val p = inQueue.poll(minOf(timeoutMs, 200).toLong(), java.util.concurrent.TimeUnit.MILLISECONDS) ?: throw IOException("timeout")
         p.copyInto(buf)
         return p.size
     }
@@ -118,5 +118,14 @@ class PtpUsbTransportTest {
         val t = PtpUsbTransport(usb)
         assertFailsWith<IOException> { t.transact(PtpOperation(OpCode.OPEN_SESSION), 0) }
         assertTrue(t.closedSignal.await() is IOException)
+    }
+
+    @Test fun endlessEmptyPacketsInDataPhaseFail() = runBlocking {
+        val hdr = PtpUsb.encode(PtpUsb.Type.DATA, OpCode.GET_DEVICE_INFO, 3, ByteArray(10)).copyOf(PtpUsb.HEADER_SIZE)
+        PtpWriter(4).u32(PtpUsb.HEADER_SIZE + 10).toByteArray().copyInto(hdr)
+        val usb = FakeUsb { _, _ -> listOf(hdr) + List(20) { ByteArray(0) } }
+        val t = PtpUsbTransport(usb)
+        assertFailsWith<IOException> { t.transact(PtpOperation(OpCode.GET_DEVICE_INFO), 3) }
+        assertTrue(t.closedSignal.isCompleted)
     }
 }

@@ -12,6 +12,7 @@ import kotlin.test.assertFailsWith
 private class FileTransport(val file: ByteArray) : PtpTransport {
     var partialCalls = 0
     override val events: Flow<PtpEvent> = emptyFlow()
+    override val closedSignal = kotlinx.coroutines.CompletableDeferred<Throwable?>()
     override suspend fun transact(op: PtpOperation, transactionId: Long, dataOut: ByteArray?, sink: DataSink?): PtpResult =
         when (op.code) {
             OpCode.GET_OBJECT -> {
