@@ -62,9 +62,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.jaggedjax.nikonremote.R
 import io.github.jaggedjax.nikonremote.gallery.GalleryFilter
@@ -83,7 +86,7 @@ private sealed interface GridEntry {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, onRemote: () -> Unit, onSettings: () -> Unit, vm: GalleryViewModel = viewModel()) {
+fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, onRemote: () -> Unit, onSettings: () -> Unit, refreshKey: Int, vm: GalleryViewModel = viewModel()) {
     val state by vm.state.collectAsState()
     val downloaded by vm.queue.downloaded.collectAsState()
     val dl by vm.queue.state.collectAsState()
@@ -122,7 +125,10 @@ fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, onRem
     var previewIndex by remember { mutableStateOf<Int?>(null) }
     val selected = remember { mutableStateListOf<String>() }
 
-    LaunchedEffect(serial) { vm.load() }
+    // Returning from Settings keeps the listing; [refreshKey] changes after Remote, which may add shots.
+    LaunchedEffect(serial, refreshKey) { vm.ensureLoaded(refreshKey) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(serial, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.pollStatus() } }
 
     val shown = remember(state.items, filter, downloaded) { state.items.filtered(filter, downloaded) }
     val dateFormat = remember { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM) }
@@ -269,7 +275,9 @@ private fun Cell(item: CardItem, vm: GalleryViewModel, selected: Boolean, saved:
     val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, item.key) {
         value = vm.thumbnail(item)?.asImageBitmap()
     }
-    val kind = when (item.kind) { MediaKind.JPEG -> "JPEG"; MediaKind.RAW -> "RAW"; MediaKind.VIDEO -> "video" }
+    val kind = stringResource(
+        when (item.kind) { MediaKind.JPEG -> R.string.filter_jpeg; MediaKind.RAW -> R.string.filter_raw; MediaKind.VIDEO -> R.string.filter_video },
+    )
     val cellLabel = "${item.filename}, $kind"
     val state = listOfNotNull(
         if (selected) stringResource(R.string.a11y_selected) else null,
@@ -280,14 +288,15 @@ private fun Cell(item: CardItem, vm: GalleryViewModel, selected: Boolean, saved:
             .aspectRatio(1f)
             .clip(RoundedCornerShape(4.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .semantics(mergeDescendants = true) {
-                contentDescription = cellLabel
-                stateDescription = state
-            }
             .combinedClickable(
                 onClick = onClick, onLongClick = onLongClick,
                 onLongClickLabel = stringResource(R.string.a11y_select),
-            ),
+            )
+            // Replaces the badge/filename texts so TalkBack reads one label; must sit after the clickable.
+            .clearAndSetSemantics {
+                contentDescription = cellLabel
+                if (state.isNotEmpty()) stateDescription = state
+            },
     ) {
         bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         Badge(

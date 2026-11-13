@@ -1,6 +1,8 @@
 package io.github.jaggedjax.nikonremote.camera
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
@@ -28,8 +30,6 @@ class CameraConnectionManager(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
     private var job: Job? = null
-    private var lastWasUsb = false
-    private var lastMode = JoinMode.Manual
 
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
 
@@ -39,8 +39,7 @@ class CameraConnectionManager(private val context: Context) {
 
     fun connect(mode: JoinMode, ssid: String = "", passphrase: String = "") {
         if (job?.isActive == true) return
-        lastWasUsb = false
-        lastMode = mode
+        prefs.lastMethod = mode.name
         AppLog.add("Connecting via Wi-Fi ($mode)")
         prefs.ssid = ssid
         prefs.passphrase = passphrase
@@ -62,20 +61,33 @@ class CameraConnectionManager(private val context: Context) {
         }
     }
 
-    /** Retries the last connection method; used by auto-reconnect and auto-connect on launch. */
-    fun reconnect() {
-        if (job?.isActive == true) return
-        val usb = findUsbCamera()
-        when {
-            usb != null -> connectUsb(usb)
-            lastWasUsb -> return
-            else -> connect(lastMode, prefs.ssid, prefs.passphrase)
-        }
+    /**
+     * Retries the last connection method; used by auto-connect on launch and auto-reconnect.
+     * Returns false if nothing was started.
+     */
+    fun reconnect(): Boolean {
+        if (job?.isActive == true) return false
+        findUsbCamera()?.let { connectUsb(it); return true }
+        if (prefs.lastMethod == METHOD_USB) return false
+        connect(reconnectMode(), prefs.ssid, prefs.passphrase)
+        return true
+    }
+
+    /** True if [reconnect] may show a system dialog (USB permission or Wi-Fi join prompt). */
+    val reconnectMayPrompt: Boolean
+        get() = findUsbCamera() != null || prefs.lastMethod == METHOD_USB || reconnectMode() == JoinMode.InApp
+
+    private fun reconnectMode(): JoinMode {
+        val inApp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED)
+        val preferred = runCatching { JoinMode.valueOf(prefs.lastMethod) }
+            .getOrElse { if (prefs.ssid.isNotBlank()) JoinMode.InApp else JoinMode.Manual }
+        return if (preferred == JoinMode.InApp && inApp) JoinMode.InApp else JoinMode.Manual
     }
 
     fun connectUsb(device: UsbDevice) {
         if (job?.isActive == true) return
-        lastWasUsb = true
+        prefs.lastMethod = METHOD_USB
         AppLog.add("Connecting via USB")
         job = scope.launch {
             _state.value = ConnectionState.Connecting
@@ -130,5 +142,9 @@ class CameraConnectionManager(private val context: Context) {
         network.release()
         _state.value = ConnectionState.Disconnected(reason)
         if (c != null) scope.launch { runCatching { c.disconnect() } }
+    }
+
+    private companion object {
+        const val METHOD_USB = "usb"
     }
 }

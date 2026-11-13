@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.jaggedjax.nikonremote.NikonRemoteApplication
 import io.github.jaggedjax.nikonremote.R
+import io.github.jaggedjax.nikonremote.settings.AppLog
 import io.github.jaggedjax.nikonremote.ptp.DevicePropCode
 import io.github.jaggedjax.nikonremote.ptp.CardBrowser
 import io.github.jaggedjax.nikonremote.ptp.CardItem
@@ -14,6 +15,7 @@ import io.github.jaggedjax.nikonremote.ptp.PtpIpClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -52,7 +54,8 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     val queue = nikon.downloadQueue
     private val _state = MutableStateFlow(GalleryState())
     private val _status = MutableStateFlow(CameraStatus())
-    private var statusJob: Job? = null
+    private var statusClient: PtpIpClient? = null
+    private var loadedGeneration = -1
     private var job: Job? = null
     private var client: PtpIpClient? = null
     private var thumbs: ThumbnailStore? = null
@@ -75,28 +78,43 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<GalleryState> = _state.asStateFlow()
     val status: StateFlow<CameraStatus> = _status.asStateFlow()
 
-    private fun pollStatus(c: PtpIpClient) {
-        statusJob?.cancel()
-        statusJob = viewModelScope.launch {
-            while (true) {
-                try {
-                    val battery = if (DevicePropCode.BATTERY_LEVEL in c.deviceInfo.propertiesSupported) {
-                        (c.session.getPropDesc(DevicePropCode.BATTERY_LEVEL).currentValue as? Number)?.toInt()
-                    } else null
-                    val ids = c.session.getStorageIds()
-                    val infos = ids.map { c.session.getStorageInfo(it) }
-                    _status.value = CameraStatus(
-                        battery,
-                        infos.takeIf { it.isNotEmpty() }?.sumOf { it.freeSpace },
-                        infos.takeIf { it.isNotEmpty() }?.sumOf { it.freeImages.coerceAtLeast(0) },
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    // Status is informational; keep the last known values.
-                }
-                kotlinx.coroutines.delay(STATUS_INTERVAL_MS)
+    /** Refreshes battery and card space until cancelled or the connection changes. Run while the gallery is visible. */
+    suspend fun pollStatus() {
+        val c = manager.client ?: return
+        if (statusClient !== c) { statusClient = c; _status.value = CameraStatus() }
+        while (manager.client === c) {
+            try {
+                _status.value = readStatus(c)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Informational only; keep the last known values.
             }
+            delay(STATUS_INTERVAL_MS)
+        }
+    }
+
+    private suspend fun readStatus(c: PtpIpClient): CameraStatus {
+        val battery = if (DevicePropCode.BATTERY_LEVEL in c.deviceInfo.propertiesSupported) {
+            runCatching { (c.session.getPropDesc(DevicePropCode.BATTERY_LEVEL).currentValue as? Number)?.toInt() }.getOrNull()
+        } else null
+        // Low 16 bits of 0 mean an empty slot; 0xFFFFFFFF / -1 mean the camera doesn't report the value.
+        val infos = c.session.getStorageIds().filter { it and 0xFFFF != 0L }
+            .mapNotNull { id -> runCatching { c.session.getStorageInfo(id) }.getOrNull() }
+        val bytes = infos.map { it.freeSpace }.filter { it >= 0 }
+        val images = infos.map { it.freeImages }.filter { it != 0xFFFFFFFFL }
+        return CameraStatus(
+            battery,
+            bytes.takeIf { it.isNotEmpty() }?.sum(),
+            images.takeIf { it.isNotEmpty() && it.size == infos.size }?.sum(),
+        )
+    }
+
+    /** Loads the listing unless it is already loaded for this connection and [generation]. */
+    fun ensureLoaded(generation: Int) {
+        if (manager.client !== client || generation != loadedGeneration || _state.value.error != null) {
+            loadedGeneration = generation
+            load()
         }
     }
 
@@ -105,7 +123,6 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         val c = manager.client ?: return
         job?.cancel()
         client = c
-        pollStatus(c)
         val serial = c.deviceInfo.serialNumber
         if (thumbsSerial != serial) {
             thumbsSerial = serial
@@ -134,6 +151,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                AppLog.add("Card listing failed: $e")
                 _state.update { it.copy(loading = false, error = e.message ?: e.javaClass.simpleName) }
             }
         }
@@ -178,7 +196,6 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         job?.cancel()
-        statusJob?.cancel()
     }
 
     private companion object {

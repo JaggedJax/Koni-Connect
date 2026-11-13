@@ -120,7 +120,7 @@ fun SettingsScreen(app: AppPrefs, downloads: DownloadPrefs, onBack: () -> Unit) 
             OutlinedButton(
                 onClick = {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("Nikon Remote log", AppLog.dump()))
+                    cm.setPrimaryClip(ClipData.newPlainText("Nikon Remote log", AppLog.dump(context)))
                     copied = true
                 },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
