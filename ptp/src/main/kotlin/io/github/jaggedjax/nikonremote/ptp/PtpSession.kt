@@ -1,0 +1,101 @@
+package io.github.jaggedjax.nikonremote.ptp
+
+import java.io.Closeable
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** One PTP session over a [PtpTransport]. Operations are serialised; IDs are never reused. */
+open class PtpSession(private val transport: PtpTransport, private val sessionId: Long = 1) : Closeable {
+    private val mutex = Mutex()
+    private var nextTid = 0L
+
+    val events: Flow<PtpEvent> get() = transport.events
+
+    /** Runs one operation and returns the raw result without checking the response code. */
+    suspend fun transactRaw(
+        op: PtpOperation,
+        dataOut: ByteArray? = null,
+        sink: DataSink? = null,
+    ): PtpResult = mutex.withLock {
+        // OpenSession uses tid 0; everything after it starts at 1.
+        val tid = nextTid++
+        transport.transact(op, tid, dataOut, sink)
+    }
+
+    /** Runs one operation, throwing [PtpResponseException] unless the response is OK. */
+    suspend fun transact(
+        op: PtpOperation,
+        dataOut: ByteArray? = null,
+        sink: DataSink? = null,
+    ): PtpResult {
+        val res = transactRaw(op, dataOut, sink)
+        if (res.responseCode != ResponseCode.OK) throw PtpResponseException(res.responseCode, op.code)
+        return res
+    }
+
+    suspend fun transact(code: Int, vararg params: Long) = transact(PtpOperation(code, params.toList()))
+
+    suspend fun openSession() {
+        val res = transactRaw(PtpOperation(OpCode.OPEN_SESSION, listOf(sessionId)))
+        if (res.responseCode != ResponseCode.OK && res.responseCode != ResponseCode.SESSION_ALREADY_OPEN) {
+            throw PtpResponseException(res.responseCode, OpCode.OPEN_SESSION)
+        }
+    }
+
+    suspend fun closeSession() { transact(OpCode.CLOSE_SESSION) }
+
+    suspend fun getDeviceInfo(): DeviceInfo =
+        DeviceInfo.parse(PtpReader(requireData(transact(OpCode.GET_DEVICE_INFO), OpCode.GET_DEVICE_INFO)))
+
+    suspend fun getStorageIds(): LongArray =
+        PtpReader(requireData(transact(OpCode.GET_STORAGE_IDS), OpCode.GET_STORAGE_IDS)).u32Array()
+
+    suspend fun getStorageInfo(storageId: Long): StorageInfo =
+        StorageInfo.parse(PtpReader(requireData(transact(OpCode.GET_STORAGE_INFO, storageId), OpCode.GET_STORAGE_INFO)))
+
+    /** [format] 0 = all formats; [parent] 0 = all objects, 0xFFFFFFFF = root only. */
+    suspend fun getObjectHandles(storageId: Long = 0xFFFFFFFFL, format: Int = 0, parent: Long = 0): LongArray =
+        PtpReader(
+            requireData(
+                transact(OpCode.GET_OBJECT_HANDLES, storageId, format.toLong(), parent),
+                OpCode.GET_OBJECT_HANDLES,
+            ),
+        ).u32Array()
+
+    suspend fun getObjectInfo(handle: Long): ObjectInfo =
+        ObjectInfo.parse(PtpReader(requireData(transact(OpCode.GET_OBJECT_INFO, handle), OpCode.GET_OBJECT_INFO)))
+
+    suspend fun getThumb(handle: Long): ByteArray =
+        requireData(transact(OpCode.GET_THUMB, handle), OpCode.GET_THUMB)
+
+    /** Streams the object to [sink]. */
+    suspend fun getObject(handle: Long, sink: DataSink) {
+        transact(PtpOperation(OpCode.GET_OBJECT, listOf(handle)), sink = sink)
+    }
+
+    suspend fun getObject(handle: Long): ByteArray =
+        requireData(transact(OpCode.GET_OBJECT, handle), OpCode.GET_OBJECT)
+
+    suspend fun getPartialObject(handle: Long, offset: Long, length: Long): ByteArray =
+        requireData(transact(OpCode.GET_PARTIAL_OBJECT, handle, offset, length), OpCode.GET_PARTIAL_OBJECT)
+
+    suspend fun deleteObject(handle: Long) { transact(OpCode.DELETE_OBJECT, handle) }
+
+    suspend fun getPropDesc(code: Int): DevicePropDesc =
+        DevicePropDesc.parse(PtpReader(requireData(transact(OpCode.GET_DEVICE_PROP_DESC, code.toLong()), OpCode.GET_DEVICE_PROP_DESC)))
+
+    suspend fun getPropValue(code: Int, dataType: Int): Any =
+        PtpReader(requireData(transact(OpCode.GET_DEVICE_PROP_VALUE, code.toLong()), OpCode.GET_DEVICE_PROP_VALUE))
+            .readValue(dataType)
+
+    suspend fun setPropValue(code: Int, dataType: Int, value: Any) {
+        val payload = PtpWriter().writeValue(dataType, value).toByteArray()
+        transact(PtpOperation(OpCode.SET_DEVICE_PROP_VALUE, listOf(code.toLong())), dataOut = payload)
+    }
+
+    override fun close() = transport.close()
+
+    private fun requireData(res: PtpResult, op: Int): ByteArray =
+        res.data ?: throw PtpException("Operation 0x%04X returned no data".format(op))
+}

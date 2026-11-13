@@ -18,7 +18,7 @@ away from home); later phases add remote control, USB, and polish.
 
 0. [Background: how the camera talks](#phase-0--background-how-the-camera-talks)
 1. [Project setup](#phase-1--project-setup-done-in-this-repo)
-2. [PTP core library](#phase-2--ptp-core-library-ptp-module)
+2. [PTP core library](#phase-2--ptp-core-library-ptp-module-done-in-this-repo)
 3. [PTP/IP transport](#phase-3--ptpip-transport)
 4. [Connecting to the camera's Wi-Fi from Android](#phase-4--connecting-to-the-cameras-wi-fi-on-android)
 5. [Browsing the memory card](#phase-5--browsing-the-memory-card)
@@ -108,7 +108,7 @@ connect screen on your phone.
 
 ---
 
-## Phase 2 — PTP core library (`:ptp` module)
+## Phase 2 — PTP core library (`:ptp` module) (done in this repo)
 
 Already present: `PtpCodes.kt` (op/response/event/format/property codes), `PtpBuffer.kt`
 (little-endian reader/writer and PTP strings), `PtpIp.kt` (packet encode/decode) and tests.
