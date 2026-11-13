@@ -251,6 +251,8 @@ UI observes this flow. All camera calls go through this manager so there's one s
 **4.6 Connect screen UI.** Show instructions (camera menu path), a "Connect" button, current
 state, and error text. Remember the last SSID/passphrase in DataStore or SharedPreferences.
 
+Implemented in `app/.../camera/` (`CameraNetwork`, `CameraConnectionManager`, `CameraPrefs`, `CameraSubnet`) and the connect screen in `ui/NikonRemoteApp.kt`. Only the PTP/IP sockets are bound to the camera `Network` (4.3, socket factory); the process default route is untouched. Not yet tried on a device.
+
 **Done when:** tapping Connect on the phone shows "Connected: Nikon D5300 (serial …)".
 
 ---
