@@ -19,7 +19,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class GalleryFilter { ALL, JPEG, RAW, VIDEO }
+enum class GalleryFilter { ALL, JPEG, RAW, VIDEO, NOT_DOWNLOADED }
 
 data class GalleryState(
     val items: List<CardItem> = emptyList(),
@@ -30,13 +30,28 @@ data class GalleryState(
 )
 
 class GalleryViewModel(app: Application) : AndroidViewModel(app) {
-    private val manager = (app as NikonRemoteApplication).connectionManager
-    private val db = CatalogDb(app)
+    private val nikon = app as NikonRemoteApplication
+    private val manager = nikon.connectionManager
+    private val db = nikon.catalog
+    val queue = nikon.downloadQueue
     private val _state = MutableStateFlow(GalleryState())
     private var job: Job? = null
     private var client: PtpIpClient? = null
     private var thumbs: ThumbnailStore? = null
     private var previews: PreviewLoader? = null
+
+    init {
+        // Reload once a delete-after-download run finishes so removed files leave the grid.
+        viewModelScope.launch {
+            var reloaded = 0
+            queue.state.collect { s ->
+                if (!s.active && s.deleted != reloaded) {
+                    reloaded = s.deleted
+                    load()
+                }
+            }
+        }
+    }
 
     val state: StateFlow<GalleryState> = _state.asStateFlow()
 
@@ -49,6 +64,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         thumbs = ThumbnailStore(getApplication<Application>().cacheDir, serial) { c.session.getThumb(it.handle) }
         previews = PreviewLoader(c.camera, c.session) { it in c.deviceInfo.operationsSupported }
         job = viewModelScope.launch {
+            queue.attach(serial)
             val cached = withContext(Dispatchers.IO) { db.load(serial) }
             _state.value = GalleryState(items = sorted(cached), loading = true)
             try {
@@ -96,9 +112,21 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         null
     }
 
+    /** Queues the selected items, or every item not yet saved that matches the file-type option. */
+    fun download(keys: Collection<String>) {
+        val chosen = _state.value.items.filter { it.key in keys }
+        queue.enqueue(chosen)
+    }
+
+    fun downloadNew() {
+        val saved = queue.downloaded.value
+        queue.enqueue(_state.value.items.filter { it.live && it.key !in saved && queue.prefs.accepts(it) })
+    }
+
+    suspend fun saveForShare(item: CardItem) = queue.ensureDownloaded(item)
+
     override fun onCleared() {
         job?.cancel()
-        db.close()
     }
 
     private companion object {
@@ -106,7 +134,8 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     }
 }
 
-fun List<CardItem>.filtered(f: GalleryFilter) = when (f) {
+fun List<CardItem>.filtered(f: GalleryFilter, downloaded: Set<String> = emptySet()) = when (f) {
+    GalleryFilter.NOT_DOWNLOADED -> filter { it.key !in downloaded }
     GalleryFilter.ALL -> this
     GalleryFilter.JPEG -> filter { it.kind == MediaKind.JPEG }
     GalleryFilter.RAW -> filter { it.kind == MediaKind.RAW }

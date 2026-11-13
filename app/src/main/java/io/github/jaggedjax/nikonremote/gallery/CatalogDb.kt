@@ -8,7 +8,7 @@ import io.github.jaggedjax.nikonremote.ptp.CardItem
 import io.github.jaggedjax.nikonremote.ptp.MediaKind
 
 /** Metadata cache keyed by (camera serial, filename, size, capture date). Handles are never stored. */
-class CatalogDb(context: Context) : SQLiteOpenHelper(context, "catalog.db", null, 1) {
+class CatalogDb(context: Context) : SQLiteOpenHelper(context, "catalog.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -17,9 +17,26 @@ class CatalogDb(context: Context) : SQLiteOpenHelper(context, "catalog.db", null
                 storage INTEGER NOT NULL, kind TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
                 PRIMARY KEY(serial, filename, size, captured))""",
         )
+        createDownloads(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) createDownloads(db)
+    }
+
+    private fun createDownloads(db: SQLiteDatabase) = db.execSQL(
+        "CREATE TABLE IF NOT EXISTS downloads(serial TEXT NOT NULL, item_key TEXT NOT NULL, uri TEXT NOT NULL, PRIMARY KEY(serial, item_key))",
+    )
+
+    /** item key → saved MediaStore URI for files already downloaded from [serial]. */
+    fun downloads(serial: String): Map<String, String> = readableDatabase.query(
+        "downloads", arrayOf("item_key", "uri"), "serial=?", arrayOf(serial), null, null, null,
+    ).use { c -> buildMap { while (c.moveToNext()) put(c.getString(0), c.getString(1)) } }
+
+    fun markDownloaded(serial: String, key: String, uri: String) {
+        val v = ContentValues().apply { put("serial", serial); put("item_key", key); put("uri", uri) }
+        writableDatabase.insertWithOnConflict("downloads", null, v, SQLiteDatabase.CONFLICT_REPLACE)
+    }
 
     fun load(serial: String): List<CardItem> = readableDatabase.query(
         "items", null, "serial=?", arrayOf(serial), null, null, null,

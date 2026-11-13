@@ -1,0 +1,184 @@
+package io.github.jaggedjax.nikonremote.download
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import java.io.File
+import java.io.FileOutputStream
+import androidx.core.content.ContextCompat
+import io.github.jaggedjax.nikonremote.camera.CameraConnectionManager
+import io.github.jaggedjax.nikonremote.camera.ConnectionState
+import io.github.jaggedjax.nikonremote.gallery.CatalogDb
+import io.github.jaggedjax.nikonremote.ptp.CardItem
+import io.github.jaggedjax.nikonremote.ptp.ObjectDownloader
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class DownloadState(
+    val active: Boolean = false,
+    val current: String? = null,
+    val done: Long = 0,
+    val total: Long = 0,
+    val queued: Int = 0,
+    val completed: Int = 0,
+    val failed: Int = 0,
+    val deleted: Int = 0,
+    val error: String? = null,
+)
+
+/** Sequential download queue; one PTP session means one transfer at a time. */
+class DownloadQueue(
+    private val app: Application,
+    private val manager: CameraConnectionManager,
+    private val db: CatalogDb,
+    val prefs: DownloadPrefs,
+) {
+    private class Job(val item: CardItem, val result: CompletableDeferred<Uri>? = null)
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val saver = MediaSaver(app)
+    private val pending = ArrayDeque<Job>()
+    private var worker: kotlinx.coroutines.Job? = null
+    private var serial: String? = null
+    private val uris = HashMap<String, String>()
+    private val _state = MutableStateFlow(DownloadState())
+    private val _downloaded = MutableStateFlow<Set<String>>(emptySet())
+
+    val state: StateFlow<DownloadState> = _state.asStateFlow()
+
+    /** Keys of items already saved for the attached camera. */
+    val downloaded: StateFlow<Set<String>> = _downloaded.asStateFlow()
+
+    init {
+        scope.launch {
+            manager.state.collect { if (it !is ConnectionState.Connected) cancelAll("Camera disconnected") }
+        }
+    }
+
+    suspend fun attach(serial: String) {
+        if (this.serial == serial) return
+        val saved = withContext(Dispatchers.IO) { prunePartials(); db.downloads(serial) }
+        this.serial = serial
+        uris.clear(); uris.putAll(saved)
+        _downloaded.value = saved.keys
+    }
+
+    /** Queues [items] that are live on the card and not saved yet. */
+    fun enqueue(items: List<CardItem>) {
+        val queued = pending.mapTo(HashSet()) { it.item.key }
+        val fresh = items.filter { it.live && it.key !in _downloaded.value && queued.add(it.key) }
+        if (fresh.isEmpty()) return
+        fresh.forEach { pending.addLast(Job(it)) }
+        _state.update { it.copy(queued = pending.size, error = null) }
+        start()
+    }
+
+    /** Saves [item] (jumping the queue) and returns its URI; reuses an earlier save. */
+    suspend fun ensureDownloaded(item: CardItem): Uri {
+        uris[item.key]?.let { return Uri.parse(it) }
+        val result = CompletableDeferred<Uri>()
+        pending.addFirst(Job(item, result))
+        _state.update { it.copy(queued = pending.size, error = null) }
+        start()
+        return result.await()
+    }
+
+    private fun start() {
+        if (worker?.isActive == true) return
+        worker = scope.launch {
+            _state.update { it.copy(active = true, completed = 0, failed = 0) }
+            startService()
+            try {
+                while (pending.isNotEmpty()) process(pending.removeFirst())
+            } finally {
+                _state.update { it.copy(active = false, current = null, queued = 0, done = 0, total = 0) }
+            }
+        }
+    }
+
+    private suspend fun process(job: Job) {
+        val item = job.item
+        _state.update { it.copy(current = item.filename, done = 0, total = item.size, queued = pending.size) }
+        try {
+            val client = manager.client ?: throw IllegalStateException("Camera disconnected")
+            val serial = client.deviceInfo.serialNumber
+            attach(serial)
+            val part = partialFile(serial, item)
+            val uri = withContext(Dispatchers.IO) {
+                // Bytes already on disk from an interrupted attempt are kept and continued.
+                var have = if (part.exists()) part.length() else 0L
+                if (have > item.size) { part.delete(); have = 0 }
+                FileOutputStream(part, true).use { out ->
+                    if (have < item.size || item.size <= 0) {
+                        _state.update { it.copy(done = have, total = item.size) }
+                        ObjectDownloader(client.session).download(item.handle, item.size, out, have) { d, t ->
+                            _state.update { it.copy(done = d, total = t) }
+                        }
+                    }
+                }
+                val media = saver.open(item)
+                try {
+                    part.inputStream().use { it.copyTo(media.out) }
+                    media.commit()
+                } catch (e: Throwable) {
+                    media.abort()
+                    throw e
+                }.also { part.delete() }
+            }
+            withContext(Dispatchers.IO) { db.markDownloaded(serial, item.key, uri.toString()) }
+            uris[item.key] = uri.toString()
+            _downloaded.update { it + item.key }
+            _state.update { it.copy(completed = it.completed + 1) }
+            job.result?.complete(uri)
+            if (prefs.deleteAfter) deleteFromCamera(item)
+        } catch (e: CancellationException) {
+            job.result?.cancel()
+            throw e
+        } catch (e: Exception) {
+            _state.update { it.copy(failed = it.failed + 1, error = e.message ?: e.javaClass.simpleName) }
+            job.result?.completeExceptionally(e)
+        }
+    }
+
+    private fun partialFile(serial: String, item: CardItem): File {
+        val dir = File(app.filesDir, "partial").apply { mkdirs() }
+        return File(dir, (serial + "_" + item.key).replace(Regex("[^A-Za-z0-9._-]"), "_") + ".part")
+    }
+
+    /** Drops partial files for cards or photos that were never retried. */
+    private fun prunePartials() {
+        val cutoff = System.currentTimeMillis() - 7L * 24 * 3600 * 1000
+        File(app.filesDir, "partial").listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+    }
+
+    private suspend fun deleteFromCamera(item: CardItem) {
+        val ok = runCatching { manager.client?.session?.deleteObject(item.handle) }.isSuccess
+        if (ok) _state.update { it.copy(deleted = it.deleted + 1) }
+    }
+
+    private fun cancelAll(reason: String) {
+        worker?.cancel()
+        pending.forEach { it.result?.completeExceptionally(IllegalStateException(reason)) }
+        val n = pending.size
+        pending.clear()
+        if (n > 0 || _state.value.active) _state.update { it.copy(failed = it.failed + n, error = reason, queued = 0) }
+    }
+
+    private fun startService() {
+        try {
+            ContextCompat.startForegroundService(app, Intent(app, DownloadService::class.java))
+        } catch (e: Exception) {
+            // Downloads still run in the foreground without the notification service.
+        }
+    }
+}

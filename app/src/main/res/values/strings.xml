@@ -22,4 +22,24 @@
     <string name="filter_video">Video</string>
     <string name="close">Close</string>
     <string name="no_preview">No preview available</string>
+    <string name="filter_new">Not downloaded</string>
+    <string name="download">Download</string>
+    <string name="download_new">Download new</string>
+    <string name="share">Share</string>
+    <string name="saved">Saved ✓</string>
+    <string name="options">Options</string>
+    <string name="cancel">Cancel</string>
+    <string name="enable">Enable</string>
+    <string name="download_new_files">"Download new" fetches</string>
+    <string name="mode_both">JPEG and RAW</string>
+    <string name="mode_jpeg">JPEG only</string>
+    <string name="mode_raw">RAW only</string>
+    <string name="delete_after">Delete from camera after download</string>
+    <string name="delete_after_warning">Each photo is removed from the memory card once it is saved on this phone. This cannot be undone.</string>
+    <string name="download_channel">Downloads</string>
+    <string name="downloading">Downloading %1$s</string>
+    <string name="downloading_n">Downloading %1$s (%2$d of %3$d)</string>
+    <string name="download_progress">%1$d of %2$d</string>
+    <string name="download_done">Downloaded %1$d files</string>
+    <string name="download_done_failed">Downloaded %1$d files, %2$d failed</string>
 </resources>
