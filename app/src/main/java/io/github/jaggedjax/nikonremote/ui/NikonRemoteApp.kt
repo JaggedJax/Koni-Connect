@@ -19,6 +19,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -31,19 +32,31 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import io.github.jaggedjax.nikonremote.NikonRemoteApplication
 import io.github.jaggedjax.nikonremote.R
+import io.github.jaggedjax.nikonremote.settings.AppPrefs
+import kotlinx.coroutines.delay
 import io.github.jaggedjax.nikonremote.camera.CameraConnectionManager
 import io.github.jaggedjax.nikonremote.camera.ConnectionState
 import io.github.jaggedjax.nikonremote.camera.JoinMode
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NikonRemoteApp(manager: CameraConnectionManager) {
+fun NikonRemoteApp(manager: CameraConnectionManager, prefs: AppPrefs) {
     val state by manager.state.collectAsState()
     var ssid by remember { mutableStateOf(manager.prefs.ssid) }
     var passphrase by remember { mutableStateOf(manager.prefs.passphrase) }
     var remote by remember { mutableStateOf(false) }
     var noUsb by remember { mutableStateOf(false) }
+    var settings by remember { mutableStateOf(false) }
+    val downloads = (LocalContext.current.applicationContext as NikonRemoteApplication).downloadQueue.prefs
+    val foreground by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val resumed = foreground.isAtLeast(Lifecycle.State.RESUMED)
     val busy = state is ConnectionState.JoiningWifi || state is ConnectionState.Connecting
     val connected = state is ConnectionState.Connected
     val canJoin = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
@@ -56,14 +69,38 @@ fun NikonRemoteApp(manager: CameraConnectionManager) {
         else manager.connect(JoinMode.InApp, ssid, passphrase)
     }
 
+    // Auto-connect once per process start; auto-reconnect retries only while foregrounded.
+    LaunchedEffect(Unit) {
+        if (prefs.autoConnect && !autoConnectTried && state is ConnectionState.Idle) {
+            autoConnectTried = true
+            manager.reconnect()
+        }
+    }
+    LaunchedEffect(state, resumed) {
+        if (resumed && prefs.autoReconnect && state is ConnectionState.Disconnected) {
+            delay(RECONNECT_DELAY_MS)
+            manager.reconnect()
+        }
+    }
+
+    if (settings) {
+        SettingsScreen(prefs, downloads, onBack = { settings = false })
+        return
+    }
+
     (state as? ConnectionState.Connected)?.let {
-        if (remote) RemoteScreen(onBack = { remote = false })
-        else GalleryScreen(it.serial, it.model, onDisconnect = manager::disconnect, onRemote = { remote = true })
+        if (remote) RemoteScreen(onBack = { remote = false }, keepScreenOn = prefs.keepScreenOnLive)
+        else GalleryScreen(it.serial, it.model, onDisconnect = manager::disconnect, onRemote = { remote = true }, onSettings = { settings = true })
         return
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text(stringResource(R.string.app_name)) }) }
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.app_name)) },
+                actions = { TextButton(onClick = { settings = true }) { Text(stringResource(R.string.settings)) } },
+            )
+        }
     ) { padding ->
         Column(
             modifier = Modifier
@@ -132,3 +169,6 @@ private fun statusText(state: ConnectionState): String = when (state) {
     is ConnectionState.Connected -> stringResource(R.string.state_connected, state.model, state.serial)
     is ConnectionState.Disconnected -> stringResource(R.string.state_disconnected)
 }
+
+private var autoConnectTried = false
+private const val RECONNECT_DELAY_MS = 5_000L

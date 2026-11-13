@@ -29,6 +29,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,9 +52,16 @@ import io.github.jaggedjax.nikonremote.remote.RemoteViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RemoteScreen(onBack: () -> Unit, vm: RemoteViewModel = viewModel()) {
+fun RemoteScreen(onBack: () -> Unit, keepScreenOn: Boolean, vm: RemoteViewModel = viewModel()) {
     val state by vm.state.collectAsState()
     BackHandler(onBack = onBack)
+
+    val view = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(state.liveOn, keepScreenOn) {
+        val on = state.liveOn && keepScreenOn
+        view.keepScreenOn = on
+        onDispose { if (on) view.keepScreenOn = false }
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -69,7 +78,10 @@ fun RemoteScreen(onBack: () -> Unit, vm: RemoteViewModel = viewModel()) {
             TopAppBar(
                 title = { Text(stringResource(R.string.remote)) },
                 actions = {
-                    state.battery?.let { Text(PropFormat.format(io.github.jaggedjax.nikonremote.ptp.DevicePropCode.BATTERY_LEVEL, it)) }
+                    state.battery?.let {
+                        val label = stringResource(R.string.status_battery, it)
+                        Text(PropFormat.format(io.github.jaggedjax.nikonremote.ptp.DevicePropCode.BATTERY_LEVEL, it), Modifier.semantics { contentDescription = label })
+                    }
                     TextButton(onClick = onBack) { Text(stringResource(R.string.gallery)) }
                 },
             )
@@ -116,7 +128,7 @@ fun RemoteScreen(onBack: () -> Unit, vm: RemoteViewModel = viewModel()) {
             state.lastShot?.let {
                 Image(
                     it.asImageBitmap(),
-                    contentDescription = null,
+                    contentDescription = stringResource(R.string.last_shot),
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxWidth().height(180.dp),
                 )

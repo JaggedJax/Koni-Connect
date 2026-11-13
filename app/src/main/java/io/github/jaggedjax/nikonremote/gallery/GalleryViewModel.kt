@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.jaggedjax.nikonremote.NikonRemoteApplication
+import io.github.jaggedjax.nikonremote.R
+import io.github.jaggedjax.nikonremote.ptp.DevicePropCode
 import io.github.jaggedjax.nikonremote.ptp.CardBrowser
 import io.github.jaggedjax.nikonremote.ptp.CardItem
 import io.github.jaggedjax.nikonremote.ptp.MediaKind
@@ -29,12 +31,28 @@ data class GalleryState(
     val error: String? = null,
 )
 
+data class CameraStatus(val battery: Int? = null, val freeBytes: Long? = null, val freeImages: Long? = null) {
+    fun summary(context: android.content.Context): String? {
+        val parts = listOfNotNull(
+            battery?.let { context.getString(R.string.status_battery, it) },
+            freeBytes?.let {
+                val space = android.text.format.Formatter.formatFileSize(context, it)
+                if (freeImages != null) context.getString(R.string.status_card_images, space, freeImages)
+                else context.getString(R.string.status_card, space)
+            },
+        )
+        return parts.joinToString("  ·  ").ifEmpty { null }
+    }
+}
+
 class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     private val nikon = app as NikonRemoteApplication
     private val manager = nikon.connectionManager
     private val db = nikon.catalog
     val queue = nikon.downloadQueue
     private val _state = MutableStateFlow(GalleryState())
+    private val _status = MutableStateFlow(CameraStatus())
+    private var statusJob: Job? = null
     private var job: Job? = null
     private var client: PtpIpClient? = null
     private var thumbs: ThumbnailStore? = null
@@ -55,12 +73,39 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     val state: StateFlow<GalleryState> = _state.asStateFlow()
+    val status: StateFlow<CameraStatus> = _status.asStateFlow()
+
+    private fun pollStatus(c: PtpIpClient) {
+        statusJob?.cancel()
+        statusJob = viewModelScope.launch {
+            while (true) {
+                try {
+                    val battery = if (DevicePropCode.BATTERY_LEVEL in c.deviceInfo.propertiesSupported) {
+                        (c.session.getPropDesc(DevicePropCode.BATTERY_LEVEL).currentValue as? Number)?.toInt()
+                    } else null
+                    val ids = c.session.getStorageIds()
+                    val infos = ids.map { c.session.getStorageInfo(it) }
+                    _status.value = CameraStatus(
+                        battery,
+                        infos.takeIf { it.isNotEmpty() }?.sumOf { it.freeSpace },
+                        infos.takeIf { it.isNotEmpty() }?.sumOf { it.freeImages.coerceAtLeast(0) },
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Status is informational; keep the last known values.
+                }
+                kotlinx.coroutines.delay(STATUS_INTERVAL_MS)
+            }
+        }
+    }
 
     /** (Re)loads the card listing for the current connection. */
     fun load() {
         val c = manager.client ?: return
         job?.cancel()
         client = c
+        pollStatus(c)
         val serial = c.deviceInfo.serialNumber
         if (thumbsSerial != serial) {
             thumbsSerial = serial
@@ -133,10 +178,12 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         job?.cancel()
+        statusJob?.cancel()
     }
 
     private companion object {
         const val PAGE = 24
+        const val STATUS_INTERVAL_MS = 30_000L
     }
 }
 

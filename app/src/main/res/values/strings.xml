@@ -29,7 +29,7 @@
     <string name="download_new">Download new</string>
     <string name="share">Share</string>
     <string name="saved">Saved ✓</string>
-    <string name="options">Options</string>
+    <string name="settings">Settings</string>
     <string name="cancel">Cancel</string>
     <string name="enable">Enable</string>
     <string name="download_new_files">"Download new" fetches</string>
@@ -53,4 +53,25 @@
     <string name="shoot">Shoot</string>
     <string name="focus_failed">Couldn\'t focus</string>
     <string name="no_settings">No adjustable settings reported by the camera.</string>
+    <string name="section_downloads">Downloads</string>
+    <string name="download_folder">Download folder name</string>
+    <string name="download_folder_hint">Saved in Pictures/%1$s and Movies/%1$s</string>
+    <string name="section_appearance">Appearance</string>
+    <string name="theme_system">System default</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="keep_screen_on">Keep screen on during live view</string>
+    <string name="section_connection">Connection</string>
+    <string name="auto_connect">Connect automatically on launch</string>
+    <string name="auto_reconnect">Reconnect when the camera wakes</string>
+    <string name="section_support">Support</string>
+    <string name="copy_log">Copy log to clipboard</string>
+    <string name="log_copied">Log copied</string>
+    <string name="status_battery">Battery %1$d%%</string>
+    <string name="status_card">Card: %1$s free</string>
+    <string name="status_card_images">Card: %1$s free (~%2$d shots)</string>
+    <string name="last_shot">Last shot</string>
+    <string name="a11y_select">Select</string>
+    <string name="a11y_selected">Selected</string>
+    <string name="a11y_downloaded">Downloaded</string>
 </resources>

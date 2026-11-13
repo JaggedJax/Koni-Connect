@@ -5,6 +5,7 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
 import io.github.jaggedjax.nikonremote.ptp.PtpIpClient
+import io.github.jaggedjax.nikonremote.settings.AppLog
 import io.github.jaggedjax.nikonremote.ptp.PtpUsb
 import io.github.jaggedjax.nikonremote.ptp.PtpUsbTransport
 import kotlinx.coroutines.CancellationException
@@ -27,6 +28,8 @@ class CameraConnectionManager(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
     private var job: Job? = null
+    private var lastWasUsb = false
+    private var lastMode = JoinMode.Manual
 
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
 
@@ -36,6 +39,9 @@ class CameraConnectionManager(private val context: Context) {
 
     fun connect(mode: JoinMode, ssid: String = "", passphrase: String = "") {
         if (job?.isActive == true) return
+        lastWasUsb = false
+        lastMode = mode
+        AppLog.add("Connecting via Wi-Fi ($mode)")
         prefs.ssid = ssid
         prefs.passphrase = passphrase
         job = scope.launch {
@@ -56,8 +62,21 @@ class CameraConnectionManager(private val context: Context) {
         }
     }
 
+    /** Retries the last connection method; used by auto-reconnect and auto-connect on launch. */
+    fun reconnect() {
+        if (job?.isActive == true) return
+        val usb = findUsbCamera()
+        when {
+            usb != null -> connectUsb(usb)
+            lastWasUsb -> return
+            else -> connect(lastMode, prefs.ssid, prefs.passphrase)
+        }
+    }
+
     fun connectUsb(device: UsbDevice) {
         if (job?.isActive == true) return
+        lastWasUsb = true
+        AppLog.add("Connecting via USB")
         job = scope.launch {
             _state.value = ConnectionState.Connecting
             try {
@@ -76,6 +95,7 @@ class CameraConnectionManager(private val context: Context) {
 
     private suspend fun run(c: PtpIpClient) {
         client = c
+        AppLog.add("Connected: ${c.deviceInfo.model}")
         _state.value = ConnectionState.Connected(c.deviceInfo.model, c.deviceInfo.serialNumber)
         val end = c.state.first { it !is PtpState.Connected }
         teardown((end as? PtpState.Failed)?.cause?.message ?: "Disconnected")
@@ -103,6 +123,7 @@ class CameraConnectionManager(private val context: Context) {
     }
 
     private fun teardown(reason: String?) {
+        AppLog.add("Disconnected: $reason")
         val c = client
         client = null
         job?.cancel()
