@@ -70,6 +70,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.jaggedjax.nikonremote.R
+import io.github.jaggedjax.nikonremote.camera.ConnectionState
 import io.github.jaggedjax.nikonremote.camera.errorMessage
 import io.github.jaggedjax.nikonremote.settings.AppLog
 import io.github.jaggedjax.nikonremote.gallery.GalleryFilter
@@ -81,6 +82,17 @@ import io.github.jaggedjax.nikonremote.ptp.MediaKind
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
+@Composable
+private fun Banner(text: String, action: String?, onAction: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer).padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSecondaryContainer)
+        if (action != null) TextButton(onClick = onAction) { Text(action) }
+    }
+}
+
 private sealed interface GridEntry {
     data class Header(val title: String) : GridEntry
     data class Photo(val item: CardItem, val index: Int) : GridEntry
@@ -88,8 +100,9 @@ private sealed interface GridEntry {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, onRemote: () -> Unit, onSettings: () -> Unit, refreshKey: Int, vm: GalleryViewModel = viewModel()) {
+fun GalleryScreen(serial: String, model: String, connection: ConnectionState, onDisconnect: () -> Unit, onReconnect: () -> Unit, onRemote: () -> Unit, onSettings: () -> Unit, refreshKey: Int, vm: GalleryViewModel = viewModel()) {
     val state by vm.state.collectAsState()
+    val online = connection is ConnectionState.Connected
     val downloaded by vm.queue.downloaded.collectAsState()
     val dl by vm.queue.state.collectAsState()
     val status by vm.status.collectAsState()
@@ -129,9 +142,9 @@ fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, onRem
     val selected = remember { mutableStateListOf<String>() }
 
     // Returning from Settings keeps the listing; [refreshKey] changes after Remote, which may add shots.
-    LaunchedEffect(serial, refreshKey) { vm.ensureLoaded(refreshKey) }
+    LaunchedEffect(serial, refreshKey, online) { if (online) vm.ensureLoaded(refreshKey) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(serial, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.pollStatus() } }
+    LaunchedEffect(serial, lifecycle, online) { if (online) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.pollStatus() } }
 
     val shown = remember(state.items, filter, downloaded) { state.items.filtered(filter, downloaded) }
     val dateFormat = remember { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM) }
@@ -153,8 +166,8 @@ fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, onRem
     previewIndex?.let { start ->
         PreviewPager(
             shown, start.coerceIn(0, (shown.size - 1).coerceAtLeast(0)), vm, downloaded, sharing, shareError,
-            onDownload = { ensureNotifications(); vm.download(listOf(it.key)) },
-            onShare = ::share,
+            onDownload = { if (online) { ensureNotifications(); vm.download(listOf(it.key)) } },
+            onShare = { if (online) share(it) },
         ) { previewIndex = null }
         return
     }
@@ -169,14 +182,14 @@ fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, onRem
                 },
                 actions = {
                     if (selected.isEmpty()) {
-                        TextButton(onClick = { ensureNotifications(); vm.downloadNew() }, enabled = !state.loading) {
+                        TextButton(onClick = { ensureNotifications(); vm.downloadNew() }, enabled = online && !state.loading) {
                             Text(stringResource(R.string.download_new))
                         }
-                        TextButton(onClick = onRemote) { Text(stringResource(R.string.remote)) }
+                        TextButton(onClick = onRemote, enabled = online) { Text(stringResource(R.string.remote)) }
                         TextButton(onClick = onSettings) { Text(stringResource(R.string.settings)) }
                         TextButton(onClick = onDisconnect) { Text(stringResource(R.string.disconnect)) }
                     } else {
-                        TextButton(onClick = { ensureNotifications(); vm.download(selected.toList()); selected.clear() }) {
+                        TextButton(onClick = { ensureNotifications(); vm.download(selected.toList()); selected.clear() }, enabled = online) {
                             Text(stringResource(R.string.download))
                         }
                         TextButton(onClick = { selected.clear() }) { Text(stringResource(R.string.clear_selection)) }
@@ -186,6 +199,11 @@ fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, onRem
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            when (connection) {
+                is ConnectionState.Reconnecting -> Banner(stringResource(R.string.banner_reconnecting_to, model), null, {})
+                is ConnectionState.Disconnected -> Banner(stringResource(R.string.banner_disconnected, model), stringResource(R.string.reconnect), onReconnect)
+                else -> Unit
+            }
             Row(
                 Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -210,13 +228,13 @@ fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, onRem
             dl.error?.let {
                 Text(stringResource(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
             }
-            if (state.loading) {
+            if (state.loading && online) {
                 Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.padding(end = 12.dp), strokeWidth = 2.dp)
                     Text(stringResource(R.string.loading_card, state.loaded, state.total), style = MaterialTheme.typography.bodySmall)
                 }
             }
-            state.error?.let {
+            state.error?.takeIf { online }?.let {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp)) {
                     Text(stringResource(it), color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
                     TextButton(onClick = vm::load) { Text(stringResource(R.string.retry)) }

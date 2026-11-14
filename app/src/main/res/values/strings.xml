@@ -50,6 +50,10 @@
     <string name="background_grace">Disconnect when in background</string>
     <string name="grace_never">Never</string>
     <string name="grace_minutes">%1$d min</string>
+    <string name="banner_reconnecting_to">Reconnecting to %1$s…</string>
+    <string name="banner_reconnecting">Reconnecting to the camera… controls are disabled.</string>
+    <string name="banner_disconnected">%1$s disconnected</string>
+    <string name="reconnect">Reconnect</string>
     <string name="remote">Remote</string>
     <string name="gallery">Gallery</string>
     <string name="autofocus">Autofocus</string>

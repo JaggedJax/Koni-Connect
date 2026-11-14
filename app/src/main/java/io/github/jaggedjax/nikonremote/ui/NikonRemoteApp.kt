@@ -5,6 +5,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
@@ -44,11 +47,37 @@ fun NikonRemoteApp(manager: CameraConnectionManager, prefs: AppPrefs) {
         return
     }
 
-    (state as? ConnectionState.Connected)?.let {
-        if (remote) RemoteScreen(onBack = { remote = false; galleryRefresh++ }, keepScreenOn = prefs.keepScreenOnLive)
-        else GalleryScreen(
-            it.serial, it.model, onDisconnect = manager::disconnect, onRemote = { remote = true },
-            onSettings = { settings = true }, refreshKey = galleryRefresh,
+    // Remember the last camera so the gallery can stay on screen when the link drops.
+    var last by remember { mutableStateOf<Pair<String, String>?>(null) }
+    LaunchedEffect(state) {
+        when (val st = state) {
+            is ConnectionState.Connected -> last = st.serial to st.model
+            is ConnectionState.Reconnecting -> last = st.serial to st.model
+            is ConnectionState.Idle -> last = null
+            else -> Unit
+        }
+    }
+    val nikon = LocalContext.current.applicationContext as NikonRemoteApplication
+    val cached by produceState(false, last?.first) {
+        val serial = last?.first
+        value = serial != null && withContext(Dispatchers.IO) { nikon.catalog.load(serial).isNotEmpty() }
+    }
+    val online = state is ConnectionState.Connected
+    val offlineShown = state is ConnectionState.Reconnecting || (state is ConnectionState.Disconnected && cached)
+    // Remote only survives a reconnect, not a final disconnect.
+    LaunchedEffect(state) { if (state is ConnectionState.Disconnected || state is ConnectionState.Idle) remote = false }
+
+    val cam = when (val st = state) {
+        is ConnectionState.Connected -> st.serial to st.model
+        is ConnectionState.Reconnecting -> st.serial to st.model
+        else -> last
+    }
+    if (cam != null && (online || offlineShown)) {
+        if (remote) RemoteScreen(
+            onBack = { remote = false; galleryRefresh++ }, keepScreenOn = prefs.keepScreenOnLive, online = online,
+        ) else GalleryScreen(
+            cam.first, cam.second, state, onDisconnect = manager::disconnect, onReconnect = { manager.reconnect() },
+            onRemote = { remote = true }, onSettings = { settings = true }, refreshKey = galleryRefresh,
         )
         return
     }
