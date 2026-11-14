@@ -134,32 +134,29 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         }
         previews = PreviewLoader(c.camera, c.session) { it in c.deviceInfo.operationsSupported }
         job = viewModelScope.launch {
-            nikon.keepAwake.acquire()
-            try {
-            queue.attach(serial)
-            val cached = withContext(Dispatchers.IO) { db.load(serial) }
-            _state.value = GalleryState(items = sorted(cached), loading = true)
-            try {
-                val browser = CardBrowser(c.session)
-                val handles = browser.listHandles()
-                _state.update { it.copy(total = handles.size) }
-                val live = LinkedHashMap<String, CardItem>()
-                for ((i, pair) in handles.withIndex()) {
-                    val item = browser.item(pair.first, pair.second)
-                    if (item != null) live[item.key] = item
-                    if (i % PAGE == PAGE - 1 || i == handles.lastIndex) publish(cached, live, i + 1, handles.size)
+            nikon.keepAwake.hold {
+                queue.attach(serial)
+                val cached = withContext(Dispatchers.IO) { db.load(serial) }
+                _state.value = GalleryState(items = sorted(cached), loading = true)
+                try {
+                    val browser = CardBrowser(c.session)
+                    val handles = browser.listHandles()
+                    _state.update { it.copy(total = handles.size) }
+                    val live = LinkedHashMap<String, CardItem>()
+                    for ((i, pair) in handles.withIndex()) {
+                        val item = browser.item(pair.first, pair.second)
+                        if (item != null) live[item.key] = item
+                        if (i % PAGE == PAGE - 1 || i == handles.lastIndex) publish(cached, live, i + 1, handles.size)
+                    }
+                    val finalList = sorted(live.values)
+                    _state.value = GalleryState(items = finalList, total = handles.size, loaded = handles.size)
+                    withContext(Dispatchers.IO) { db.replace(serial, finalList) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.add("Card listing failed: $e")
+                    _state.update { it.copy(loading = false, error = errorMessage(e)) }
                 }
-                val finalList = sorted(live.values)
-                _state.value = GalleryState(items = finalList, total = handles.size, loaded = handles.size)
-                withContext(Dispatchers.IO) { db.replace(serial, finalList) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                AppLog.add("Card listing failed: $e")
-                _state.update { it.copy(loading = false, error = errorMessage(e)) }
-            }
-            } finally {
-                nikon.keepAwake.release()
             }
         }
     }

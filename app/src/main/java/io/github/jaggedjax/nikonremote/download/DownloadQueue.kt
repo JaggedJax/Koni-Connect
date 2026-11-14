@@ -23,7 +23,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -48,7 +50,10 @@ class DownloadQueue(
     private val keepAwake: KeepAwake,
 ) {
     /** [fromQueue] jobs came from a bulk/selection download; others (share, preview) never delete from the card. */
-    private class Task(val item: CardItem, val result: CompletableDeferred<Uri>? = null, val fromQueue: Boolean = false)
+    private class Task(val item: CardItem, val result: CompletableDeferred<Uri>? = null, val fromQueue: Boolean = false) {
+        /** Set when the task was interrupted by a reconnect; its handle is re-checked before the next try. */
+        var resumed = false
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val saver = MediaSaver(app) { prefs.folder }
@@ -66,7 +71,8 @@ class DownloadQueue(
 
     init {
         scope.launch {
-            manager.state.collect { if (it !is ConnectionState.Connected) cancelAll(R.string.err_camera_disconnected) }
+            // A reconnect in progress only pauses the queue; the queue is dropped once the connection is given up.
+            manager.state.collect { if (it is ConnectionState.Idle || it is ConnectionState.Disconnected) cancelAll(R.string.err_camera_disconnected) }
         }
     }
 
@@ -105,11 +111,27 @@ class DownloadQueue(
             prev?.join() // a cancelled worker must finish before a new one starts
             _state.update { it.copy(active = true, completed = 0, failed = 0) }
             try {
-                keepAwake.hold { while (pending.isNotEmpty()) process(pending.removeFirst()) }
+                keepAwake.hold {
+                    while (pending.isNotEmpty()) {
+                        if (!awaitConnection()) break
+                        process(pending.removeFirst())
+                    }
+                }
             } finally {
                 _state.update { it.copy(active = false, current = null, queued = 0, done = 0, total = 0) }
             }
         }
+    }
+
+    /** Waits out a reconnect; false if the connection was given up. */
+    private suspend fun awaitConnection(): Boolean =
+        manager.state.first { it is ConnectionState.Connected || it is ConnectionState.Idle || it is ConnectionState.Disconnected } is ConnectionState.Connected
+
+    /** True if [e] was caused by a link drop that the manager is recovering from. */
+    private suspend fun droppedDuringReconnect(e: Exception): Boolean {
+        if (e !is java.io.IOException || errorMessage(e) == R.string.err_storage_full) return false
+        val st = withTimeoutOrNull(2_000) { manager.state.first { it !is ConnectionState.Connected } }
+        return st is ConnectionState.Reconnecting
     }
 
     private suspend fun process(job: Task) {
@@ -120,6 +142,13 @@ class DownloadQueue(
         try {
             val client = manager.client ?: throw IllegalStateException("Camera disconnected")
             val serial = client.deviceInfo.serialNumber
+            if (job.resumed) {
+                val info = client.session.getObjectInfo(item.handle)
+                if (info.filename != item.filename || info.compressedSize != item.size) {
+                    throw java.io.IOException("Object ${item.filename} changed after reconnect")
+                }
+                job.resumed = false
+            }
             attach(serial)
             val part = partialFile(serial, item)
             val uri = withContext(Dispatchers.IO) {
@@ -158,6 +187,13 @@ class DownloadQueue(
             job.result?.cancel()
             throw e
         } catch (e: Exception) {
+            if (droppedDuringReconnect(e)) {
+                AppLog.add("Download paused by reconnect: ${item.filename}: $e")
+                job.resumed = true
+                pending.addFirst(job)
+                _state.update { it.copy(queued = pending.size) }
+                return
+            }
             AppLog.add("Download failed: ${item.filename} (${_state.value.done} of ${item.size} bytes): $e")
             _state.update { it.copy(failed = it.failed + 1, error = errorMessage(e)) }
             job.result?.completeExceptionally(e)

@@ -23,11 +23,12 @@ import kotlinx.coroutines.withContext
 /**
  * Read timeouts per operation class. Each is a limit on silence, so a transfer that keeps
  * making progress is never cut off: [metadataMs] for keep-alive and metadata, [transferMs] for
- * data transfers, [commandMs] for capture and autofocus.
+ * data transfers, [commandMs] for capture, autofocus, card listing and live-view start.
  */
 class Timeouts(val metadataMs: Int, val transferMs: Int, val commandMs: Int) {
     fun forOperation(code: Int): Int = when (code) {
-        OpCode.INITIATE_CAPTURE, OpCode.NIKON_INITIATE_CAPTURE_REC_IN_SDRAM, OpCode.NIKON_AF_DRIVE -> commandMs
+        OpCode.INITIATE_CAPTURE, OpCode.NIKON_INITIATE_CAPTURE_REC_IN_SDRAM, OpCode.NIKON_AF_DRIVE,
+        OpCode.GET_OBJECT_HANDLES, OpCode.NIKON_START_LIVE_VIEW -> commandMs
         OpCode.GET_OBJECT, OpCode.GET_PARTIAL_OBJECT, OpCode.NIKON_GET_PARTIAL_OBJECT_EX, OpCode.GET_THUMB,
         OpCode.NIKON_GET_LARGE_THUMB, OpCode.NIKON_GET_LIVE_VIEW_IMG -> transferMs
         else -> metadataMs

@@ -1,9 +1,7 @@
 package io.github.jaggedjax.nikonremote.camera
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.net.wifi.WifiManager
-import android.os.Build
 import android.os.PowerManager
 
 /** Reference-counted CPU wake lock and Wi-Fi lock, held while a transfer or card listing runs. */
@@ -11,9 +9,10 @@ class KeepAwake(context: Context) {
     private val wake = context.getSystemService(PowerManager::class.java)
         .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NikonRemote:work").apply { setReferenceCounted(false) }
 
-    @SuppressLint("WakelockTimeout", "InlinedApi")
+    // LOW_LATENCY is only honoured with the screen on and the app in the foreground; HIGH_PERF (deprecated) still works in the background.
+    @Suppress("DEPRECATION")
     private val wifi = context.applicationContext.getSystemService(WifiManager::class.java)?.createWifiLock(
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else @Suppress("DEPRECATION") WifiManager.WIFI_MODE_FULL_HIGH_PERF,
+        WifiManager.WIFI_MODE_FULL_HIGH_PERF,
         "NikonRemote:wifi",
     )?.apply { setReferenceCounted(false) }
 

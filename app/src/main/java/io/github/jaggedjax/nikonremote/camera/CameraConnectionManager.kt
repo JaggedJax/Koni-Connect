@@ -178,14 +178,16 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         }
         val mayPrompt = mode == JoinMode.InApp && target.ssid.isBlank()
         var backoff = NETWORK_BACKOFF_MIN_MS
+        var networkAttempts = 0
         var lastNeeded = System.currentTimeMillis()
         while (true) {
             if (needsConnection()) lastNeeded = System.currentTimeMillis()
-            if (System.currentTimeMillis() - lastNeeded > GIVE_UP_AFTER_MS || (mayPrompt && attempt >= MAX_PROMPTING_ATTEMPTS)) {
+            if (System.currentTimeMillis() - lastNeeded > GIVE_UP_AFTER_MS || (mayPrompt && networkAttempts >= MAX_PROMPTING_ATTEMPTS)) {
                 AppLog.add("Giving up reconnecting")
                 teardown(cause)
                 return null
             }
+            networkAttempts++
             _state.value = ConnectionState.Reconnecting(model, serial, ++attempt)
             AppLog.add("Network-level reconnect attempt $attempt")
             net = try {
@@ -290,6 +292,18 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
             network.release()
             _state.value = ConnectionState.Idle
         }
+    }
+
+    /** Like [disconnect] but waits (up to ~2 s) for CloseSession, for use when the process may die next. */
+    fun disconnectBlocking() {
+        resumeOnForeground = false
+        val c = client
+        job?.cancel()
+        job = null
+        client = null
+        if (c != null) kotlinx.coroutines.runBlocking(Dispatchers.IO) { runCatching { c.disconnect() } }
+        network.release()
+        _state.value = ConnectionState.Idle
     }
 
     private fun teardown(cause: Throwable?) {

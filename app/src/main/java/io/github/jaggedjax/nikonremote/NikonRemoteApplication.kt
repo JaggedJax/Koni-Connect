@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import io.github.jaggedjax.nikonremote.camera.CameraConnectionManager
@@ -63,13 +64,18 @@ class NikonRemoteApplication : Application() {
         })
         connectionManager.needsConnection = { _foreground.value || downloadQueue.state.value.let { it.active || it.queued > 0 } }
 
-        // The service runs for as long as there is a session (or a reconnect in progress).
+        // The service runs for as long as there is a session (or a reconnect in progress). Starting it from the
+        // background can be refused on Android 12+, so the start is retried whenever the app returns to the foreground.
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
-            connectionManager.state.collect {
-                if (it is ConnectionState.Connected) {
-                    runCatching { ContextCompat.startForegroundService(this@NikonRemoteApplication, Intent(this@NikonRemoteApplication, CameraService::class.java)) }
+            combine(connectionManager.state, _foreground) { c, fg -> (c is ConnectionState.Connected || c is ConnectionState.Reconnecting) to fg }
+                .collect { (active, _) ->
+                    if (!active) return@collect
+                    try {
+                        ContextCompat.startForegroundService(this@NikonRemoteApplication, Intent(this@NikonRemoteApplication, CameraService::class.java))
+                    } catch (e: Exception) {
+                        AppLog.add("Could not start the camera service: $e")
+                    }
                 }
-            }
         }
     }
 }

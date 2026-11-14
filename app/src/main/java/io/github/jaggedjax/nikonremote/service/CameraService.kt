@@ -103,7 +103,8 @@ class CameraService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        app.connectionManager.disconnect()
+        // The process may die next, so wait for CloseSession; the camera would otherwise keep the old session.
+        app.connectionManager.disconnectBlocking()
         stopSelfAndNotification()
     }
 

@@ -663,7 +663,7 @@ auto-retry against a network that failed this probe.
 - Hold a `PARTIAL_WAKE_LOCK` (add the `WAKE_LOCK` permission) while a download, listing or
   intervalometer is running, released in `finally`. A foreground service alone does not stop
   the CPU sleeping with the screen off. Also hold a `WifiLock`
-  (`WIFI_MODE_FULL_LOW_LATENCY`), best effort **(verify)**.
+  (`WIFI_MODE_FULL_HIGH_PERF`: low-latency is only honoured in the foreground), best effort **(verify)**.
 - Notification: "Connected to D5300" → "Downloading 12 of 40" with **Disconnect** and
   **Cancel downloads** actions.
 - When the app is in the background with no work pending, close the session cleanly
