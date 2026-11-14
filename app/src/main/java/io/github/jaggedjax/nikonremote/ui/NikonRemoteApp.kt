@@ -17,8 +17,6 @@ import io.github.jaggedjax.nikonremote.settings.AppPrefs
 import kotlinx.coroutines.delay
 import io.github.jaggedjax.nikonremote.camera.CameraConnectionManager
 import io.github.jaggedjax.nikonremote.camera.ConnectionState
-import io.github.jaggedjax.nikonremote.camera.CameraNetworkException
-import io.github.jaggedjax.nikonremote.camera.NetworkFailure
 import io.github.jaggedjax.nikonremote.settings.AppLog
 
 @Composable
@@ -42,10 +40,8 @@ fun NikonRemoteApp(manager: CameraConnectionManager, prefs: AppPrefs) {
     var attempts by remember { mutableIntStateOf(0) }
     LaunchedEffect(state) { if (state is ConnectionState.Connected || state is ConnectionState.Idle) attempts = 0 }
     LaunchedEffect(state, resumed, attempts) {
-        val lost = state as? ConnectionState.Disconnected ?: return@LaunchedEffect
+        if (state !is ConnectionState.Disconnected) return@LaunchedEffect
         if (!resumed || !prefs.autoReconnect) return@LaunchedEffect
-        // A network that failed the camera probe is never retried automatically.
-        if ((lost.cause as? CameraNetworkException)?.failure == NetworkFailure.NotCameraNetwork) return@LaunchedEffect
         if (manager.reconnectMayPrompt && attempts >= MAX_PROMPTING_ATTEMPTS) return@LaunchedEffect
         delay((RECONNECT_DELAY_MS shl attempts.coerceAtMost(4)).coerceAtMost(MAX_RECONNECT_DELAY_MS))
         attempts++

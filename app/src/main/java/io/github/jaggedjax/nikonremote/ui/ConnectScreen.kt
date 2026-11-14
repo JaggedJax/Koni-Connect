@@ -50,12 +50,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.jaggedjax.nikonremote.R
 import io.github.jaggedjax.nikonremote.camera.CameraConnectionManager
-import io.github.jaggedjax.nikonremote.camera.CameraNetworkException
 import io.github.jaggedjax.nikonremote.camera.CameraScanner
 import io.github.jaggedjax.nikonremote.camera.ConnectionState
 import io.github.jaggedjax.nikonremote.camera.JoinMode
 import io.github.jaggedjax.nikonremote.camera.NearbyNetwork
-import io.github.jaggedjax.nikonremote.camera.NetworkFailure
 import io.github.jaggedjax.nikonremote.camera.WifiTarget
 import io.github.jaggedjax.nikonremote.camera.errorMessage
 
@@ -64,14 +62,15 @@ import io.github.jaggedjax.nikonremote.camera.errorMessage
 @Composable
 fun ConnectScreen(state: ConnectionState, manager: CameraConnectionManager, onSettings: () -> Unit) {
     val context = LocalContext.current
-    val saved = manager.prefs.saved
+    val saved = remember(state) { manager.prefs.saved }
     val busy = state is ConnectionState.JoiningWifi || state is ConnectionState.Connecting || state is ConnectionState.WaitingForWifi
     val canJoin = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-    val usbCamera = remember(state) { manager.findUsbCamera() }
+    var usbChecks by remember { mutableStateOf(0) }
+    val usbCamera = remember(state, usbChecks) { manager.findUsbCamera() }
 
     var advanced by rememberSaveable { mutableStateOf(false) }
-    var ssid by rememberSaveable { mutableStateOf(saved?.ssid.orEmpty()) }
-    var passphrase by rememberSaveable { mutableStateOf(saved?.passphrase.orEmpty()) }
+    var ssid by rememberSaveable { mutableStateOf(saved?.ssid ?: manager.prefs.legacyTarget?.ssid.orEmpty()) }
+    var passphrase by rememberSaveable { mutableStateOf(saved?.passphrase ?: manager.prefs.legacyTarget?.passphrase.orEmpty()) }
     var helpOpen by rememberSaveable { mutableStateOf(false) }
     var scanOn by rememberSaveable { mutableStateOf(false) }
     var showAll by rememberSaveable { mutableStateOf(false) }
@@ -129,6 +128,7 @@ fun ConnectScreen(state: ConnectionState, manager: CameraConnectionManager, onSe
                 Text(stateText(state), style = MaterialTheme.typography.headlineSmall)
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (state is ConnectionState.WaitingForWifi) {
+                    if (state.rejectedOther) Text(stringResource(R.string.err_not_camera_network), color = MaterialTheme.colorScheme.error)
                     Text(stringResource(R.string.wait_hint), style = MaterialTheme.typography.bodyMedium)
                     OutlinedButton(onClick = { openWifiSettings(context) }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Text(stringResource(R.string.open_wifi_settings))
@@ -142,11 +142,6 @@ fun ConnectScreen(state: ConnectionState, manager: CameraConnectionManager, onSe
 
             (state as? ConnectionState.Disconnected)?.cause?.let { cause ->
                 Text(stringResource(errorMessage(cause)), color = MaterialTheme.colorScheme.error)
-                if ((cause as? CameraNetworkException)?.failure == NetworkFailure.NotCameraNetwork) {
-                    OutlinedButton(onClick = { openWifiSettings(context) }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                        Text(stringResource(R.string.open_wifi_settings))
-                    }
-                }
             }
 
             if (saved != null) {
@@ -157,9 +152,10 @@ fun ConnectScreen(state: ConnectionState, manager: CameraConnectionManager, onSe
                             stringResource(R.string.last_connected, relativeTime(saved.lastConnected)),
                             style = MaterialTheme.typography.bodySmall,
                         )
-                        Button(onClick = { manager.reconnect() }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                            Text(stringResource(R.string.connect))
-                        }
+                        Button(
+                            onClick = { if (canJoin) joinInApp(saved.target) else manager.connect(JoinMode.Manual) },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) { Text(stringResource(R.string.connect)) }
                     }
                 }
             }
@@ -173,6 +169,12 @@ fun ConnectScreen(state: ConnectionState, manager: CameraConnectionManager, onSe
                         }
                     }
                 }
+            }
+
+            if (usbCamera == null) {
+                var usbMissing by remember { mutableStateOf(false) }
+                TextButton(onClick = { usbChecks++; usbMissing = true }) { Text(stringResource(R.string.connect_usb)) }
+                if (usbMissing) Text(stringResource(R.string.no_usb_camera), color = MaterialTheme.colorScheme.error)
             }
 
             if (canJoin) {

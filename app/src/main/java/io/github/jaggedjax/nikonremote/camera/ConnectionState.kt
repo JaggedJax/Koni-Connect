@@ -5,7 +5,7 @@ sealed interface ConnectionState {
     data object JoiningWifi : ConnectionState
 
     /** Manual flow: waiting for the user to join the camera network in system settings. */
-    data object WaitingForWifi : ConnectionState
+    data class WaitingForWifi(val rejectedOther: Boolean = false) : ConnectionState
     data object Connecting : ConnectionState
     data class Connected(val model: String, val serial: String) : ConnectionState
     data class Disconnected(val cause: Throwable?) : ConnectionState

@@ -75,7 +75,6 @@
     <string name="err_camera_busy">The camera is busy. Try again in a moment.</string>
     <string name="err_wifi_lost">The camera\'s Wi-Fi connection was lost.</string>
     <string name="err_wifi_join">Couldn\'t join the camera\'s Wi-Fi.</string>
-    <string name="err_wifi_not_found">The camera\'s Wi-Fi was not found.</string>
     <string name="err_not_camera_network">This phone is on a Wi-Fi network that is not the camera.</string>
     <string name="err_usb_unplugged">The USB camera was unplugged.</string>
     <string name="err_storage_full">Phone storage is full.</string>

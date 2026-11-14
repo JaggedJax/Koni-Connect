@@ -58,8 +58,8 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
                         network.join(target, onLost = onLost)
                     }
                     JoinMode.Manual -> {
-                        _state.value = ConnectionState.WaitingForWifi
-                        network.awaitJoined(onLost = onLost)
+                        _state.value = ConnectionState.WaitingForWifi()
+                        network.awaitJoined(onRejected = { _state.value = ConnectionState.WaitingForWifi(rejectedOther = true) }, onLost = onLost)
                     }
                 }
                 _state.value = ConnectionState.Connecting
@@ -83,6 +83,7 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         val bssid = target.bssid ?: info?.bssid ?: prev?.bssid?.takeIf { ssid == prev.ssid }
         val pass = target.passphrase.ifEmpty { prev?.passphrase.orEmpty() }
         val firstSave = prefs.saved == null
+        prefs.clearLegacy()
         prefs.saved = SavedCamera(serial, c.deviceInfo.model, ssid, bssid, pass, mode.name, System.currentTimeMillis())
         AppLog.add("Saved camera ${c.deviceInfo.model}: ssid='$ssid' bssid=$bssid")
         if (firstSave && !appPrefs.autoConnectIsSet) appPrefs.autoConnect = true
@@ -96,20 +97,20 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         if (job?.isActive == true) return false
         findUsbCamera()?.let { connectUsb(it); return true }
         if (prefs.lastMethod == METHOD_USB) return false
-        connect(reconnectMode(), prefs.saved?.target ?: WifiTarget())
+        connect(reconnectMode(), prefs.wifiTarget)
         return true
     }
 
     /** True if [reconnect] may show a system dialog (USB permission or Wi-Fi join prompt). */
     val reconnectMayPrompt: Boolean
         get() = findUsbCamera() != null || prefs.lastMethod == METHOD_USB ||
-            (reconnectMode() == JoinMode.InApp && prefs.saved?.ssid.isNullOrBlank())
+            (reconnectMode() == JoinMode.InApp && prefs.wifiTarget.ssid.isBlank())
 
     private fun reconnectMode(): JoinMode {
         val inApp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
             (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED)
         val preferred = runCatching { JoinMode.valueOf(prefs.lastMethod) }
-            .getOrElse { if (prefs.saved?.ssid.isNullOrBlank()) JoinMode.Manual else JoinMode.InApp }
+            .getOrElse { if (prefs.wifiTarget.ssid.isBlank()) JoinMode.Manual else JoinMode.InApp }
         return if (preferred == JoinMode.InApp && inApp) JoinMode.InApp else JoinMode.Manual
     }
 
@@ -165,7 +166,7 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
     }
 
     private fun teardown(cause: Throwable?) {
-        AppLog.add("Disconnected: $cause")
+        AppLog.add("Disconnected: ${cause ?: "by user or camera"}")
         val c = client
         client = null
         job?.cancel()

@@ -53,6 +53,15 @@ class CameraPrefs(context: Context) {
             prefs.edit().putString(KEY_SAVED, json).apply()
         }
 
+    /** SSID/passphrase saved by earlier versions; used until the first successful connect creates a [SavedCamera]. */
+    val legacyTarget: WifiTarget?
+        get() = prefs.getString("ssid", "")?.takeIf { it.isNotBlank() }?.let { WifiTarget(it, null, prefs.getString("passphrase", "") ?: "") }
+
+    fun clearLegacy() = prefs.edit().remove("ssid").remove("passphrase").apply()
+
+    /** Where to connect next: the saved camera, else the pre-upgrade values, else the Nikon_WU2_ pattern. */
+    val wifiTarget: WifiTarget get() = saved?.target ?: legacyTarget ?: WifiTarget()
+
     /** How the last connection was made: "usb", or a [JoinMode] name. Empty if never connected. */
     var lastMethod: String
         get() = prefs.getString(KEY_METHOD, "") ?: ""

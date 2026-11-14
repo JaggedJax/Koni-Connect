@@ -10,7 +10,7 @@ import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
-enum class NetworkFailure { JoinFailed, WifiLost, CameraWifiNotFound, NotCameraNetwork }
+enum class NetworkFailure { JoinFailed, WifiLost }
 
 class CameraNetworkException(val failure: NetworkFailure, message: String) : Exception(message)
 
@@ -25,8 +25,6 @@ fun errorMessage(t: Throwable?): Int {
             is CameraNetworkException -> return when (e.failure) {
                 NetworkFailure.JoinFailed -> R.string.err_wifi_join
                 NetworkFailure.WifiLost -> R.string.err_wifi_lost
-                NetworkFailure.CameraWifiNotFound -> R.string.err_wifi_not_found
-                NetworkFailure.NotCameraNetwork -> R.string.err_not_camera_network
             }
             is UsbUnpluggedException -> return R.string.err_usb_unplugged
             is PtpResponseException -> if (e.code == DEVICE_BUSY) return R.string.err_camera_busy
