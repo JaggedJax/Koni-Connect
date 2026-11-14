@@ -14,10 +14,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import io.github.jaggedjax.nikonremote.NikonRemoteApplication
 import io.github.jaggedjax.nikonremote.settings.AppPrefs
-import kotlinx.coroutines.delay
 import io.github.jaggedjax.nikonremote.camera.CameraConnectionManager
 import io.github.jaggedjax.nikonremote.camera.ConnectionState
-import io.github.jaggedjax.nikonremote.settings.AppLog
 
 @Composable
 fun NikonRemoteApp(manager: CameraConnectionManager, prefs: AppPrefs) {
@@ -29,24 +27,16 @@ fun NikonRemoteApp(manager: CameraConnectionManager, prefs: AppPrefs) {
     val foreground by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val resumed = foreground.isAtLeast(Lifecycle.State.RESUMED)
 
-    // Auto-connect once per process start; auto-reconnect retries only while foregrounded.
+    // Auto-connect once per process start. Retrying after a drop is the manager's job.
     LaunchedEffect(Unit) {
         if (prefs.autoConnect && !autoConnectTried && state is ConnectionState.Idle) {
             autoConnectTried = true
             manager.reconnect()
         }
     }
-    // Backs off between attempts; methods that can show a system dialog give up after a few tries.
-    var attempts by remember { mutableIntStateOf(0) }
-    LaunchedEffect(state) { if (state is ConnectionState.Connected || state is ConnectionState.Idle) attempts = 0 }
-    LaunchedEffect(state, resumed, attempts) {
-        if (state !is ConnectionState.Disconnected) return@LaunchedEffect
-        if (!resumed || !prefs.autoReconnect) return@LaunchedEffect
-        if (manager.reconnectMayPrompt && attempts >= MAX_PROMPTING_ATTEMPTS) return@LaunchedEffect
-        delay((RECONNECT_DELAY_MS shl attempts.coerceAtMost(4)).coerceAtMost(MAX_RECONNECT_DELAY_MS))
-        attempts++
-        AppLog.add("Auto-reconnect attempt $attempts")
-        manager.reconnect()
+    // The session was closed after a grace period in the background: reconnect when the user returns.
+    LaunchedEffect(state, resumed) {
+        if (resumed && state is ConnectionState.Idle && manager.resumeOnForeground) manager.reconnect()
     }
 
     if (settings) {
@@ -67,6 +57,3 @@ fun NikonRemoteApp(manager: CameraConnectionManager, prefs: AppPrefs) {
 }
 
 private var autoConnectTried = false
-private const val RECONNECT_DELAY_MS = 5_000L
-private const val MAX_RECONNECT_DELAY_MS = 60_000L
-private const val MAX_PROMPTING_ATTEMPTS = 3

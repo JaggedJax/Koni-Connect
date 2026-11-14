@@ -134,6 +134,8 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         }
         previews = PreviewLoader(c.camera, c.session) { it in c.deviceInfo.operationsSupported }
         job = viewModelScope.launch {
+            nikon.keepAwake.acquire()
+            try {
             queue.attach(serial)
             val cached = withContext(Dispatchers.IO) { db.load(serial) }
             _state.value = GalleryState(items = sorted(cached), loading = true)
@@ -155,6 +157,9 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 AppLog.add("Card listing failed: $e")
                 _state.update { it.copy(loading = false, error = errorMessage(e)) }
+            }
+            } finally {
+                nikon.keepAwake.release()
             }
         }
     }

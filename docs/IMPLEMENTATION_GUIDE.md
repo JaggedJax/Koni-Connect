@@ -328,7 +328,7 @@ from camera after download (off by default, with confirmation).
 **6.6 Share.** From the preview, a share action that downloads (if needed) and fires
 `ACTION_SEND` with the MediaStore URI.
 
-Implemented in `ptp/.../ObjectDownloader.kt` (GetObject streaming up to 32 MB, 1 MB GetPartialObject ranges above that; downloads land in `filesDir/partial/` first and an interrupted file resumes from the bytes already on disk with GetPartialObject, even after a reconnect; partials older than 7 days are pruned) and `app/.../download/` (`MediaSaver` MediaStore/legacy save with `DATE_TAKEN`, `DownloadQueue` sequential queue, `DownloadService` dataSync foreground service with progress notification, `DownloadPrefs`). Downloaded files are recorded in the `downloads` table of `CatalogDb` (v2) and drive the check mark and the "Not downloaded" filter. The gallery has Download (selection), Download new (honours JPEG/RAW/both), delete-after-download (off, confirmed), and Share in the preview. Not done: JPEG downscaling (6.5) and `GetPartialObjectEx` (offsets are 32-bit, so files over 4 GB can't resume). Not yet tried on a device.
+Implemented in `ptp/.../ObjectDownloader.kt` (GetObject streaming up to 32 MB, 1 MB GetPartialObject ranges above that; downloads land in `filesDir/partial/` first and an interrupted file resumes from the bytes already on disk with GetPartialObject, even after a reconnect; partials older than 7 days are pruned) and `app/.../download/` (`MediaSaver` MediaStore/legacy save with `DATE_TAKEN`, `DownloadQueue` sequential queue, `service/CameraService` connectedDevice foreground service (connection and download notification), `DownloadPrefs`). Downloaded files are recorded in the `downloads` table of `CatalogDb` (v2) and drive the check mark and the "Not downloaded" filter. The gallery has Download (selection), Download new (honours JPEG/RAW/both), delete-after-download (off, confirmed), and Share in the preview. Not done: JPEG downscaling (6.5) and `GetPartialObjectEx` (offsets are 32-bit, so files over 4 GB can't resume). Not yet tried on a device.
 
 **Done when:** you can select photos, download them with progress, and see them in the phone's
 gallery app. **At this point the core use case is complete. Consider tagging v0.1.0 and
@@ -519,7 +519,7 @@ install them through **Obtainium** right away.
 
 Results of a UX and reliability review of the app as it stands after Phase 10. Goal: a user
 turns the camera on, opens the app, taps once, and photos arrive on the phone without the
-connection falling over. **Status:** sections A (13.1) and B (13.2–13.5) are implemented; the rest is
+connection falling over. **Status:** sections A (13.1), B (13.2–13.5) and C (13.6, 13.7, 13.10) are implemented; the rest is
 still **to be implemented**. Not yet done within A/B: the illustrated first-run help (plain text
 only), and the `ACCESS_LOCAL_NETWORK` request in 13.10, which waits for `targetSdk` 37.
 
@@ -702,6 +702,14 @@ the card, focusing or shooting. Today that throws straight through.
 - When `targetSdk` moves to 37, Android's local-network protection needs a runtime permission
   (`ACCESS_LOCAL_NETWORK`) before sockets to `192.168.1.1` work **(verify)**; fold the request
   into 13.5.
+
+**Section C status.** Implemented in `CameraConnectionManager` (two-level reconnect, `Reconnecting` state,
+first-connect handshake retries), `service/CameraService` + `camera/KeepAwake` (foreground service for
+the whole session, wake/Wi-Fi locks during downloads and listing, background grace setting, `onTaskRemoved`)
+and `PtpIpTransport`/`PtpIpPacket` (per-operation timeouts, unknown packets skipped, Data streamed in 64 KB
+slices, keep-alive on both sockets). Not done: the gallery stays hidden while reconnecting (13.8), the
+`ACCESS_LOCAL_NETWORK` request (waits for `targetSdk` 37), and an intervalometer lock (no intervalometer
+exists). Not compiled or tried on a device.
 
 ### D. Sync, downloads and gallery
 

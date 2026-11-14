@@ -60,6 +60,7 @@ fun SettingsScreen(app: AppPrefs, downloads: DownloadPrefs, onBack: () -> Unit) 
     var keepOn by remember { mutableStateOf(app.keepScreenOnLive) }
     var autoConnect by remember { mutableStateOf(app.autoConnect) }
     var autoReconnect by remember { mutableStateOf(app.autoReconnect) }
+    var grace by remember { mutableStateOf(app.backgroundGraceMinutes) }
     var copied by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -116,6 +117,13 @@ fun SettingsScreen(app: AppPrefs, downloads: DownloadPrefs, onBack: () -> Unit) 
             Section(R.string.section_connection)
             SwitchRow(R.string.auto_connect, autoConnect) { autoConnect = it; app.autoConnect = it }
             SwitchRow(R.string.auto_reconnect, autoReconnect) { autoReconnect = it; app.autoReconnect = it }
+            Text(stringResource(R.string.background_grace), Modifier.padding(top = 8.dp))
+            listOf(0, 1, 5, 15, 30).forEach { m ->
+                Choice(
+                    grace == m,
+                    if (m == 0) stringResource(R.string.grace_never) else stringResource(R.string.grace_minutes, m),
+                ) { grace = m; app.backgroundGraceMinutes = m }
+            }
 
             Section(R.string.section_support)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

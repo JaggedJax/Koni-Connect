@@ -1,7 +1,6 @@
 package io.github.jaggedjax.nikonremote.download
 
 import android.app.Application
-import android.content.Intent
 import android.net.Uri
 import androidx.annotation.StringRes
 import io.github.jaggedjax.nikonremote.R
@@ -9,7 +8,7 @@ import io.github.jaggedjax.nikonremote.camera.errorMessage
 import io.github.jaggedjax.nikonremote.settings.AppLog
 import java.io.File
 import java.io.FileOutputStream
-import androidx.core.content.ContextCompat
+import io.github.jaggedjax.nikonremote.camera.KeepAwake
 import io.github.jaggedjax.nikonremote.camera.CameraConnectionManager
 import io.github.jaggedjax.nikonremote.camera.ConnectionState
 import io.github.jaggedjax.nikonremote.gallery.CatalogDb
@@ -46,6 +45,7 @@ class DownloadQueue(
     private val manager: CameraConnectionManager,
     private val db: CatalogDb,
     val prefs: DownloadPrefs,
+    private val keepAwake: KeepAwake,
 ) {
     /** [fromQueue] jobs came from a bulk/selection download; others (share, preview) never delete from the card. */
     private class Task(val item: CardItem, val result: CompletableDeferred<Uri>? = null, val fromQueue: Boolean = false)
@@ -104,9 +104,8 @@ class DownloadQueue(
         worker = scope.launch {
             prev?.join() // a cancelled worker must finish before a new one starts
             _state.update { it.copy(active = true, completed = 0, failed = 0) }
-            startService()
             try {
-                while (pending.isNotEmpty()) process(pending.removeFirst())
+                keepAwake.hold { while (pending.isNotEmpty()) process(pending.removeFirst()) }
             } finally {
                 _state.update { it.copy(active = false, current = null, queued = 0, done = 0, total = 0) }
             }
@@ -181,19 +180,14 @@ class DownloadQueue(
         if (ok) _state.update { it.copy(deleted = it.deleted + 1) }
     }
 
+    /** Drops everything that is queued and stops the current file; used by the notification's Cancel action. */
+    fun cancelDownloads() = cancelAll(R.string.err_download_canceled)
+
     private fun cancelAll(@StringRes reason: Int) {
         worker?.cancel()
         pending.forEach { it.result?.completeExceptionally(IllegalStateException("Camera disconnected")) }
         val n = pending.size
         pending.clear()
         if (n > 0 || _state.value.active) _state.update { it.copy(failed = it.failed + n, error = reason, queued = 0) }
-    }
-
-    private fun startService() {
-        try {
-            ContextCompat.startForegroundService(app, Intent(app, DownloadService::class.java))
-        } catch (e: Exception) {
-            // Downloads still run in the foreground without the notification service.
-        }
     }
 }

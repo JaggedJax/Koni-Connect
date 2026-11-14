@@ -20,11 +20,26 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * Read timeouts per operation class. Each is a limit on silence, so a transfer that keeps
+ * making progress is never cut off: [metadataMs] for keep-alive and metadata, [transferMs] for
+ * data transfers, [commandMs] for capture and autofocus.
+ */
+class Timeouts(val metadataMs: Int, val transferMs: Int, val commandMs: Int) {
+    fun forOperation(code: Int): Int = when (code) {
+        OpCode.INITIATE_CAPTURE, OpCode.NIKON_INITIATE_CAPTURE_REC_IN_SDRAM, OpCode.NIKON_AF_DRIVE -> commandMs
+        OpCode.GET_OBJECT, OpCode.GET_PARTIAL_OBJECT, OpCode.NIKON_GET_PARTIAL_OBJECT_EX, OpCode.GET_THUMB,
+        OpCode.NIKON_GET_LARGE_THUMB, OpCode.NIKON_GET_LIVE_VIEW_IMG -> transferMs
+        else -> metadataMs
+    }
+}
+
 /** PTP/IP transport: a command/data socket plus an event socket. Create with [connect]. */
 class PtpIpTransport private constructor(
     private val cmd: Socket,
     private val evt: Socket,
     val connectionNumber: Long,
+    private val timeouts: Timeouts,
 ) : PtpTransport {
     private val cmdIn: InputStream = cmd.getInputStream()
     private val cmdOut: OutputStream = cmd.getOutputStream()
@@ -64,14 +79,16 @@ class PtpIpTransport private constructor(
         if (closed) throw IOException("Transport closed")
         try {
             blockingTransact(op, transactionId, dataOut, sink)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             // A failure mid-transaction leaves the stream out of sync; the connection is unusable.
+            // Throwable, not Exception: an OutOfMemoryError must not bypass this.
             fail(e)
             throw e
         }
     }
 
     private fun blockingTransact(op: PtpOperation, tid: Long, dataOut: ByteArray?, sink: DataSink?): PtpResult {
+        cmd.soTimeout = timeouts.forOperation(op.code)
         val phase = if (dataOut != null) PtpIp.DataPhase.OUT else PtpIp.DataPhase.NONE_OR_IN
         PtpIpPacket.write(cmdOut, PtpIpPacket.OperationRequest(op.code, tid, op.params, phase))
 
@@ -91,20 +108,27 @@ class PtpIpTransport private constructor(
         var buffer: ByteArrayOutputStream? = null
         var sawData = false
         while (true) {
-            when (val p = PtpIpPacket.read(cmdIn)) {
+            val h = PtpIpPacket.readHeader(cmdIn)
+            if (h.type == PtpIp.Type.DATA || h.type == PtpIp.Type.END_DATA) {
+                // Stream the payload in slices so progress is smooth and memory stays flat.
+                if (h.length < DATA_HEADER) throw PtpException("Bad data packet length ${h.length}")
+                checkTid(PtpReader(cmdIn.readExactly(4)).u32(), tid)
+                sawData = true
+                var left = h.length - DATA_HEADER
+                while (left > 0) {
+                    val chunk = cmdIn.readExactly(minOf(left, CHUNK_SIZE))
+                    if (sink != null) sink.onData(chunk, received, total) else buffer?.write(chunk)
+                    received += chunk.size
+                    left -= chunk.size
+                }
+                continue
+            }
+            when (val p = PtpIpPacket.decode(h.type, cmdIn.readExactly(h.length - PtpIp.HEADER_SIZE))) {
                 is PtpIpPacket.StartData -> {
                     checkTid(p.transactionId, tid)
                     sawData = true
                     total = p.totalLength
                     if (sink == null) buffer = ByteArrayOutputStream(total.coerceIn(0, MAX_PREALLOC).toInt())
-                }
-                is PtpIpPacket.Data -> {
-                    checkTid(p.transactionId, tid)
-                    sawData = true
-                    if (p.payload.isNotEmpty()) {
-                        if (sink != null) sink.onData(p.payload, received, total) else buffer?.write(p.payload)
-                        received += p.payload.size
-                    }
                 }
                 is PtpIpPacket.OperationResponse -> {
                     checkTid(p.transactionId, tid)
@@ -146,6 +170,9 @@ class PtpIpTransport private constructor(
         private const val MAX_PREALLOC = 16L * 1024 * 1024
         const val DEFAULT_TIMEOUT_MS = 10_000
         const val DEFAULT_COMMAND_TIMEOUT_MS = 60_000
+        const val DEFAULT_METADATA_TIMEOUT_MS = 8_000
+        const val DEFAULT_TRANSFER_TIMEOUT_MS = 20_000
+        private const val DATA_HEADER = PtpIp.HEADER_SIZE + 4
 
         /**
          * Opens both sockets and performs the PTP/IP handshake (steps 1–3). [socketFactory] lets
@@ -159,6 +186,8 @@ class PtpIpTransport private constructor(
             socketFactory: SocketFactory = SocketFactory.getDefault(),
             timeoutMs: Int = DEFAULT_TIMEOUT_MS,
             commandTimeoutMs: Int = DEFAULT_COMMAND_TIMEOUT_MS,
+            metadataTimeoutMs: Int = DEFAULT_METADATA_TIMEOUT_MS,
+            transferTimeoutMs: Int = DEFAULT_TRANSFER_TIMEOUT_MS,
         ): PtpIpTransport = withContext(Dispatchers.IO) {
             val addr = InetSocketAddress(host, port)
             fun open() = socketFactory.createSocket().apply {
@@ -183,8 +212,11 @@ class PtpIpTransport private constructor(
                     else -> throw PtpException("Unexpected reply to InitEventRequest: ${p.type}")
                 }
                 evt.soTimeout = 0 // event socket blocks indefinitely
-                cmd.soTimeout = commandTimeoutMs // camera operations may be slow
-                PtpIpTransport(cmd, evt, ack.connectionNumber).also { it.startEventLoop() }
+                evt.keepAlive = true
+                cmd.keepAlive = true
+                val timeouts = Timeouts(metadataTimeoutMs, transferTimeoutMs, commandTimeoutMs)
+                cmd.soTimeout = timeouts.metadataMs
+                PtpIpTransport(cmd, evt, ack.connectionNumber, timeouts).also { it.startEventLoop() }
             } catch (e: Throwable) {
                 runCatching { evt?.close() }
                 runCatching { cmd.close() }

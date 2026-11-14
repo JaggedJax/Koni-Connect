@@ -43,6 +43,11 @@ class CameraNetwork(context: Context) {
     var joined: JoinedWifi? = null
         private set
 
+    /** The network last returned by [join] or [awaitJoined]; null after [release]. */
+    @Volatile
+    var current: Network? = null
+        private set
+
     private interface Listener {
         fun onAvailable(network: Network) {}
         fun onUnavailable() {}
@@ -120,6 +125,7 @@ class CameraNetwork(context: Context) {
                 if (ssidOf(candidate)?.startsWith(CameraSubnet.SSID_PREFIX) == true || probe(candidate)) {
                     accepted.set(candidate)
                     cm.getNetworkCapabilities(candidate)?.let(::recordInfo)
+                    current = candidate
                     return candidate
                 }
                 AppLog.add("Probe of $CAMERA_HOST:$PTP_IP_PORT failed on $candidate; ignoring it and waiting")
@@ -160,6 +166,7 @@ class CameraNetwork(context: Context) {
                 override fun onAvailable(network: Network) {
                     AppLog.add("NetworkCallback: onAvailable $network")
                     found = network
+                    current = network
                     if (cont.isActive) cont.resume(network)
                 }
 
@@ -186,6 +193,7 @@ class CameraNetwork(context: Context) {
     fun release() {
         heldCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
         heldCallback = null
+        current = null
     }
 
     /** True if something on [network] accepts a TCP connection at the camera's PTP/IP address. */
