@@ -31,3 +31,11 @@ class PropListTest {
         assertFailsWith<PtpException> { PropList.parse(PtpWriter().u32(2).u32(1).toByteArray()) }
     }
 }
+
+class NormalizeDateTest {
+    @Test fun dropsFractionAndZone() {
+        assertEquals("20240101T101500", normalizeDate("20240101T101500.0+0100"))
+        assertEquals("20240101T101500", normalizeDate("20240101T101500"))
+        assertEquals("", normalizeDate(""))
+    }
+}

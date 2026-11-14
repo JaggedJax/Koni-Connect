@@ -165,7 +165,7 @@ class CameraService : Service() {
             .setContentIntent(open())
             .setAutoCancel(true)
         // Open shows the file saved last (the newest of the run).
-        s.lastSaved?.let { saved ->
+        s.lastSaved?.takeIf { !it.startsWith("file:") }?.let { saved ->
             val uri = Uri.parse(saved)
             val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, contentResolver.getType(uri) ?: "image/*")
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)

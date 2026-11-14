@@ -34,6 +34,9 @@ object PtpDate {
         if (s.length < 15) null else runCatching { LocalDateTime.parse(s.substring(0, 15), formatter) }.getOrNull()
 }
 
+/** Keeps `YYYYMMDDThhmmss`, dropping any fraction or zone, so both listing paths build the same item key. */
+internal fun normalizeDate(s: String): String = if (PtpDate.parse(s) != null) s.substring(0, 15) else s
+
 /** Maps an object to a displayable kind, or null for folders and unsupported files. */
 fun ObjectInfo.mediaKind(): MediaKind? = if (isFolder) null else mediaKindOf(format, filename)
 
@@ -85,7 +88,7 @@ class CardBrowser(private val session: PtpSession) {
         val info = session.getObjectInfo(handle)
         val kind = info.mediaKind() ?: return null
         return CardItem(
-            storageId ?: info.storageId, handle, info.filename, info.compressedSize, info.captureDate,
+            storageId ?: info.storageId, handle, info.filename, info.compressedSize, normalizeDate(info.captureDate),
             kind, info.imageWidth, info.imageHeight,
         )
     }
@@ -109,11 +112,13 @@ class CardBrowser(private val session: PtpSession) {
         val out = ArrayList<CardItem>()
         for (p in items) {
             val name = p.filename ?: return null
+            // An empty date would change every key; let the per-object path supply it.
+            val date = p.captureDate?.takeIf { it.isNotBlank() }?.let(::normalizeDate) ?: return null
             val kind = mediaKindOf(p.format, name) ?: continue
             if (p.format == ObjectFormat.ASSOCIATION) continue
             out += CardItem(
                 p.storageId ?: storages.firstOrNull() ?: return null, p.handle, name, p.size ?: return null,
-                p.captureDate.orEmpty(), kind, p.width ?: 0, p.height ?: 0,
+                date, kind, p.width ?: 0, p.height ?: 0,
             )
         }
         return out.asReversed()

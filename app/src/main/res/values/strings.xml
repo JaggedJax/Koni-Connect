@@ -152,6 +152,6 @@
     <string name="play">Play</string>
     <string name="notif_rationale">Allow notifications to see download progress while the app is in the background.</string>
     <string name="ok">OK</string>
-    <string name="auto_download">Download new photos automatically</string>
+    <string name="auto_download">Download new photos automatically (honours \"Delete from camera after download\")</string>
     <string name="storage_permission_denied">Without storage permission nothing can be saved.</string>
 </resources>

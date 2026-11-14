@@ -256,6 +256,7 @@ class DownloadQueue(
 
     private fun pauseForDisconnect() {
         worker?.cancel()
+        live.clear(); liveClient = null; listingCompleteFor = null
         tasks.filter { it.result != null }.forEach { remove(it); it.result?.completeExceptionally(IllegalStateException("Camera disconnected")) }
         publish()
     }
@@ -462,7 +463,7 @@ class DownloadQueue(
                 queued = waiting.size - (if (activeNow != null) 1 else 0),
                 failedFiles = tasks.count { t -> t.failed },
                 bytesPending = waiting.sumOf { t -> t.size },
-                paused = !it.active && waiting.isNotEmpty(),
+                paused = worker?.isActive != true && waiting.isNotEmpty(),
             )
         }
     }
