@@ -63,4 +63,12 @@ class ObjectDownloaderTest {
         val dl = ObjectDownloader(PtpSession(FileTransport(ByteArray(10))))
         assertFailsWith<IllegalArgumentException> { dl.download(1, 0, ByteArrayOutputStream(), startOffset = 5) }
     }
+
+    @Test fun chunkedUsesRangesForSmallFiles() = runTest {
+        val t = FileTransport(file)
+        val out = ByteArrayOutputStream()
+        ObjectDownloader(PtpSession(t), rangeSize = 300, chunked = true).download(1, 1000, out)
+        assertEquals(4, t.partialCalls)
+        assertContentEquals(file, out.toByteArray())
+    }
 }

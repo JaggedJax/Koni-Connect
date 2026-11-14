@@ -7,11 +7,14 @@ import kotlinx.coroutines.ensureActive
 /**
  * Copies one object to an [OutputStream]. Small files stream with GetObject; files over
  * [streamLimit], or any download resumed from a non-zero offset, use GetPartialObject ranges.
+ * With [chunked] every file uses ranges, so other operations can interleave and cancellation takes effect
+ * between ranges.
  */
 class ObjectDownloader(
     private val session: PtpSession,
     private val streamLimit: Long = 32L * 1024 * 1024,
     private val rangeSize: Long = 1L * 1024 * 1024,
+    private val chunked: Boolean = false,
 ) {
     /**
      * Writes bytes [startOffset] until the end to [out] and returns the total object bytes held
@@ -25,7 +28,7 @@ class ObjectDownloader(
         onProgress: (Long, Long) -> Unit = { _, _ -> },
     ): Long {
         require(startOffset == 0L || size > 0) { "Cannot resume an object of unknown size" }
-        if (startOffset == 0L && (size <= 0 || size <= streamLimit)) {
+        if (startOffset == 0L && (size <= 0 || (!chunked && size <= streamLimit))) {
             var done = 0L
             session.getObject(handle) { chunk, _, total ->
                 out.write(chunk)

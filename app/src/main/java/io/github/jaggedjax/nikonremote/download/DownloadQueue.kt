@@ -2,46 +2,77 @@ package io.github.jaggedjax.nikonremote.download
 
 import android.app.Application
 import android.net.Uri
+import android.os.Environment
+import android.os.StatFs
 import androidx.annotation.StringRes
 import io.github.jaggedjax.nikonremote.R
+import io.github.jaggedjax.nikonremote.camera.CameraConnectionManager
+import io.github.jaggedjax.nikonremote.camera.ConnectionState
+import io.github.jaggedjax.nikonremote.camera.KeepAwake
 import io.github.jaggedjax.nikonremote.camera.errorMessage
+import io.github.jaggedjax.nikonremote.gallery.CatalogDb
+import io.github.jaggedjax.nikonremote.gallery.QUEUE_FAILED
+import io.github.jaggedjax.nikonremote.gallery.QUEUE_PENDING
+import io.github.jaggedjax.nikonremote.gallery.QueueRecord
+import io.github.jaggedjax.nikonremote.ptp.CardItem
+import io.github.jaggedjax.nikonremote.ptp.ObjectDownloader
+import io.github.jaggedjax.nikonremote.ptp.PtpPriority
+import io.github.jaggedjax.nikonremote.ptp.PtpResponseException
 import io.github.jaggedjax.nikonremote.settings.AppLog
 import java.io.File
 import java.io.FileOutputStream
-import io.github.jaggedjax.nikonremote.camera.KeepAwake
-import io.github.jaggedjax.nikonremote.camera.CameraConnectionManager
-import io.github.jaggedjax.nikonremote.camera.ConnectionState
-import io.github.jaggedjax.nikonremote.gallery.CatalogDb
-import io.github.jaggedjax.nikonremote.ptp.CardItem
-import io.github.jaggedjax.nikonremote.ptp.ObjectDownloader
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class DownloadState(
     val active: Boolean = false,
     val current: String? = null,
+    val currentKey: String? = null,
     val done: Long = 0,
     val total: Long = 0,
+    /** Files waiting, not counting the one in progress. */
     val queued: Int = 0,
     val completed: Int = 0,
     val failed: Int = 0,
     val deleted: Int = 0,
+    /** Files that gave up after their retries and are waiting for a manual retry. */
+    val failedFiles: Int = 0,
+    /** Bytes of the files still to come (including the current one). */
+    val bytesPending: Long = 0,
+    /** Files are waiting but nothing is transferring (camera away, or stopped on an error). */
+    val paused: Boolean = false,
+    /** URI of the file saved last, for the notification's Open action. */
+    val lastSaved: String? = null,
     @StringRes val error: Int? = null,
 )
 
-/** Sequential download queue; one PTP session means one transfer at a time. */
+enum class RowStatus { PENDING, ACTIVE, FAILED }
+
+data class QueueRow(val key: String, val filename: String, val size: Long, val status: RowStatus, val attempts: Int, val error: String?)
+
+private class StorageFullException : IOException("No space left on device")
+
+/**
+ * Sequential, persistent download queue; one PTP session means one transfer at a time.
+ * Entries survive disconnects and restarts: they are stored in [CatalogDb] and matched to the camera's
+ * current handles by key (name + size + date) after each card listing.
+ */
 class DownloadQueue(
     private val app: Application,
     private val manager: CameraConnectionManager,
@@ -49,59 +80,184 @@ class DownloadQueue(
     val prefs: DownloadPrefs,
     private val keepAwake: KeepAwake,
 ) {
-    /** [fromQueue] jobs came from a bulk/selection download; others (share, preview) never delete from the card. */
-    private class Task(val item: CardItem, val result: CompletableDeferred<Uri>? = null, val fromQueue: Boolean = false) {
-        /** Set when the task was interrupted by a reconnect; its handle is re-checked before the next try. */
-        var resumed = false
-    }
+    /**
+     * [fromBulk] tasks came from a bulk/selection download and may delete from the card afterwards; share and
+     * preview downloads never do. A task with a [result] is awaited by someone and is not persisted or retried.
+     */
+    private class Task(
+        val key: String,
+        val filename: String,
+        val size: Long,
+        val fromBulk: Boolean,
+        var attempts: Int = 0,
+        var lastError: String? = null,
+        var failed: Boolean = false,
+        var result: CompletableDeferred<Uri>? = null,
+    )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val dbScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val saver = MediaSaver(app) { prefs.folder }
-    private val pending = ArrayDeque<Task>()
+    private val tasks = ArrayList<Task>()
     private var worker: Job? = null
     private var serial: String? = null
+    private var activeKey: String? = null
+    private var stopped = false
     private val uris = HashMap<String, String>()
+
+    // Camera objects the queue can fetch right now, offered by the card listing.
+    private val live = HashMap<String, CardItem>()
+    private var liveClient: Any? = null
+    private var listingCompleteFor: Any? = null
+    private val liveVersion = MutableStateFlow(0)
+
     private val _state = MutableStateFlow(DownloadState())
+    private val _rows = MutableStateFlow<List<QueueRow>>(emptyList())
     private val _downloaded = MutableStateFlow<Set<String>>(emptySet())
 
     val state: StateFlow<DownloadState> = _state.asStateFlow()
 
+    /** Pending, active and failed files, in transfer order. */
+    val rows: StateFlow<List<QueueRow>> = _rows.asStateFlow()
+
     /** Keys of items already saved for the attached camera. */
     val downloaded: StateFlow<Set<String>> = _downloaded.asStateFlow()
 
+    /** Set by the Remote screen while live view runs; transfers wait for it to end. */
+    val liveViewActive = MutableStateFlow(false)
+
     init {
         scope.launch {
-            // A reconnect in progress only pauses the queue; the queue is dropped once the connection is given up.
-            manager.state.collect { if (it is ConnectionState.Idle || it is ConnectionState.Disconnected) cancelAll(R.string.err_camera_disconnected) }
+            manager.state.collect {
+                when (it) {
+                    is ConnectionState.Idle, is ConnectionState.Disconnected -> pauseForDisconnect()
+                    is ConnectionState.Connected -> resume()
+                    else -> Unit
+                }
+            }
         }
     }
 
     suspend fun attach(serial: String) {
         if (this.serial == serial) return
-        val saved = withContext(Dispatchers.IO) { prunePartials(); db.downloads(serial) }
+        val (saved, records) = withContext(Dispatchers.IO) { prunePartials(); db.downloads(serial) to db.queue(serial) }
         this.serial = serial
         uris.clear(); uris.putAll(saved)
         _downloaded.value = saved.keys
+        tasks.removeAll { it.result == null }
+        for (r in records) {
+            if (r.key in saved || tasks.any { t -> t.key == r.key }) continue
+            tasks += Task(
+                r.key, r.key.substringBefore('|'), r.key.substringAfter('|').substringBefore('|').toLongOrNull() ?: 0,
+                r.fromBulk, r.attempts, r.lastError, r.state == QUEUE_FAILED,
+            )
+        }
+        publish()
     }
 
-    /** Queues [items] that are live on the card and not saved yet. */
-    fun enqueue(items: List<CardItem>) {
-        val queued = pending.mapTo(HashSet()) { it.item.key }
-        val fresh = items.filter { it.live && it.key !in _downloaded.value && queued.add(it.key) }
-        if (fresh.isEmpty()) return
-        fresh.forEach { pending.addLast(Task(it, fromQueue = true)) }
-        _state.update { it.copy(queued = pending.size, error = null) }
+    fun uriOf(key: String): Uri? = uris[key]?.let(Uri::parse)
+
+    /** True if files are waiting for the camera. */
+    fun hasPending() = tasks.any { !it.failed }
+
+    /**
+     * Tells the queue which objects are on the camera now. [complete] means [items] is the whole card, so a
+     * queued file missing from it is gone and is marked failed rather than waited for.
+     */
+    fun offerListing(client: Any, items: List<CardItem>, complete: Boolean) {
+        if (client !== liveClient) { live.clear(); liveClient = client; listingCompleteFor = null }
+        for (i in items) if (i.live) live[i.key] = i
+        if (complete) listingCompleteFor = client
+        liveVersion.update { it + 1 }
+        resume()
+    }
+
+    /** Queues [items] that are live on the card and not saved yet; [front] puts them ahead of the rest. */
+    fun enqueue(items: List<CardItem>, front: Boolean = false, bulk: Boolean = true) {
+        var changed = false
+        var at = 0
+        for (item in items) {
+            if (!item.live || item.key in _downloaded.value) continue
+            live[item.key] = item
+            val existing = tasks.firstOrNull { it.key == item.key }
+            if (existing != null) {
+                if (existing.failed) { existing.failed = false; existing.attempts = 0; existing.lastError = null; persist(existing); changed = true }
+                if (front) { tasks.remove(existing); tasks.add(at++, existing); changed = true }
+                continue
+            }
+            val task = Task(item.key, item.filename, item.size, bulk)
+            if (front) tasks.add(at++, task) else tasks += task
+            persist(task)
+            changed = true
+        }
+        if (!changed) return
+        _state.update { it.copy(error = null) }
+        publish()
         start()
     }
 
     /** Saves [item] (jumping the queue) and returns its URI; reuses an earlier save. */
     suspend fun ensureDownloaded(item: CardItem): Uri {
         uris[item.key]?.let { return Uri.parse(it) }
-        val result = CompletableDeferred<Uri>()
-        pending.addFirst(Task(item, result))
-        _state.update { it.copy(queued = pending.size, error = null) }
+        val result = tasks.firstOrNull { it.key == item.key }?.result ?: CompletableDeferred<Uri>()
+        live[item.key] = item
+        val existing = tasks.firstOrNull { it.key == item.key }
+        if (existing != null) {
+            tasks.remove(existing); tasks.add(0, existing)
+            existing.result = result; existing.failed = false
+        } else {
+            tasks.add(0, Task(item.key, item.filename, item.size, false, result = result))
+        }
+        _state.update { it.copy(error = null) }
+        publish()
         start()
         return result.await()
+    }
+
+    /** Re-queues every failed file (or just [key]). */
+    fun retryFailed(key: String? = null) {
+        var any = false
+        for (t in tasks) if (t.failed && (key == null || t.key == key)) {
+            t.failed = false; t.attempts = 0; t.lastError = null; persist(t); any = true
+        }
+        if (!any) return
+        _state.update { it.copy(error = null) }
+        publish()
+        start()
+    }
+
+    /** Forgets the failed files. */
+    fun clearFailed() {
+        tasks.filter { it.failed }.forEach { remove(it) }
+        publish()
+    }
+
+    /** Drops one file from the queue; stops it mid-transfer if it is the current one. */
+    fun cancel(key: String) {
+        val t = tasks.firstOrNull { it.key == key } ?: return
+        remove(t)
+        t.result?.cancel()
+        if (activeKey == key) worker?.cancel()
+        publish()
+        resume()
+    }
+
+    /** Drops everything waiting and stops the current file; used by the Cancel buttons. */
+    fun cancelDownloads() {
+        tasks.filter { !it.failed }.forEach { remove(it); it.result?.cancel() }
+        worker?.cancel()
+        _state.update { it.copy(error = R.string.err_download_canceled) }
+        publish()
+    }
+
+    private fun resume() { if (hasPending()) start() }
+
+    private fun pauseForDisconnect() {
+        worker?.cancel()
+        tasks.filter { it.result != null }.forEach { remove(it); it.result?.completeExceptionally(IllegalStateException("Camera disconnected")) }
+        publish()
     }
 
     private fun start() {
@@ -109,16 +265,21 @@ class DownloadQueue(
         if (prev?.isActive == true) return
         worker = scope.launch {
             prev?.join() // a cancelled worker must finish before a new one starts
+            stopped = false
             _state.update { it.copy(active = true, completed = 0, failed = 0) }
             try {
                 keepAwake.hold {
-                    while (pending.isNotEmpty()) {
+                    while (!stopped) {
                         if (!awaitConnection()) break
-                        process(pending.removeFirst())
+                        liveViewActive.first { !it }
+                        val task = nextTask() ?: break
+                        process(task)
                     }
                 }
             } finally {
-                _state.update { it.copy(active = false, current = null, queued = 0, done = 0, total = 0) }
+                activeKey = null
+                _state.update { it.copy(active = false, current = null, currentKey = null, done = 0, total = 0) }
+                publish()
             }
         }
     }
@@ -127,45 +288,69 @@ class DownloadQueue(
     private suspend fun awaitConnection(): Boolean =
         manager.state.first { it is ConnectionState.Connected || it is ConnectionState.Idle || it is ConnectionState.Disconnected } is ConnectionState.Connected
 
+    /** The first waiting file the camera currently has; waits for the listing, then fails what is missing. Null = nothing to do. */
+    private suspend fun nextTask(): Task? {
+        while (true) {
+            val waiting = tasks.filter { !it.failed }
+            if (waiting.isEmpty()) return null
+            waiting.firstOrNull { it.key in live }?.let { return it }
+            val client = manager.client ?: return null
+            if (listingCompleteFor === client) {
+                waiting.forEach { fail(it, app.getString(R.string.err_not_on_card)) }
+                return null
+            }
+            // Not listed yet: wait for the next listing page, or give up after a minute and stay paused.
+            val seen = liveVersion.value
+            withTimeoutOrNull(LISTING_WAIT_MS) {
+                combine(liveVersion, manager.state) { v, s -> v != seen || s !is ConnectionState.Connected }.first { it }
+            } ?: return null
+            if (manager.state.value !is ConnectionState.Connected) return null
+        }
+    }
+
     /** True if [e] was caused by a link drop that the manager is recovering from. */
     private suspend fun droppedDuringReconnect(e: Exception): Boolean {
-        if (e !is java.io.IOException || errorMessage(e) == R.string.err_storage_full) return false
+        if (e !is IOException || errorMessage(e) == R.string.err_storage_full) return false
         val st = withTimeoutOrNull(2_000) { manager.state.first { it !is ConnectionState.Connected } }
         return st is ConnectionState.Reconnecting
     }
 
     private suspend fun process(job: Task) {
-        val item = job.item
-        uris[item.key]?.let { job.result?.complete(Uri.parse(it)); return }
-        _state.update { it.copy(current = item.filename, done = 0, total = item.size, queued = pending.size) }
+        val item = live[job.key] ?: return
+        uris[job.key]?.let { complete(job, Uri.parse(it)); return }
+        activeKey = job.key
+        _state.update { it.copy(current = item.filename, currentKey = item.key, done = 0, total = item.size) }
+        publish()
         AppLog.add("Download start: ${item.filename} (${item.size} bytes)")
         try {
             val client = manager.client ?: throw IllegalStateException("Camera disconnected")
             val serial = client.deviceInfo.serialNumber
-            if (job.resumed) {
-                val info = client.session.getObjectInfo(item.handle)
-                if (info.filename != item.filename || info.compressedSize != item.size) {
-                    throw java.io.IOException("Object ${item.filename} changed after reconnect")
-                }
-                job.resumed = false
-            }
             attach(serial)
-            val part = partialFile(serial, item)
-            val uri = withContext(Dispatchers.IO) {
+            val priority = if (job.fromBulk) PtpPriority.DOWNLOAD else PtpPriority.THUMBNAIL
+            val uri = withContext(Dispatchers.IO + priority) {
+                // Handles change between sessions: confirm this one is still the same file.
+                val info = try {
+                    client.session.getObjectInfo(item.handle)
+                } catch (e: PtpResponseException) {
+                    null
+                }
+                if (info == null || info.filename != item.filename || info.compressedSize != item.size) return@withContext null
+                val part = partialFile(serial, item)
                 // Bytes already on disk from an interrupted attempt are kept and continued.
                 var have = if (part.exists()) part.length() else 0L
                 if (have > item.size || item.size <= 0) { part.delete(); have = 0 }
+                requireSpace(item, have)
                 FileOutputStream(part, true).use { out ->
                     if (have < item.size || item.size <= 0) {
                         _state.update { it.copy(done = have, total = item.size) }
-                        ObjectDownloader(client.session).download(item.handle, item.size, out, have) { d, t ->
+                        ObjectDownloader(client.session, chunked = !manager.isUsb).download(item.handle, item.size, out, have) { d, t ->
                             _state.update { it.copy(done = d, total = t) }
                         }
                     }
                 }
                 if (item.size > 0 && part.length() != item.size) {
                     part.delete()
-                    throw java.io.IOException("Incomplete download of ${item.filename}")
+                    throw IOException("Incomplete download of ${item.filename}")
                 }
                 val media = saver.open(item)
                 try {
@@ -176,28 +361,120 @@ class DownloadQueue(
                     throw e
                 }.also { part.delete() }
             }
+            if (uri == null) { stale(job, client); return }
             AppLog.add("Download finished: ${item.filename} (${item.size} bytes)")
             withContext(Dispatchers.IO) { db.markDownloaded(serial, item.key, uri.toString()) }
+            val savedSize = withContext(Dispatchers.IO) { saver.sizeOf(uri) }
             uris[item.key] = uri.toString()
             _downloaded.update { it + item.key }
-            _state.update { it.copy(completed = it.completed + 1) }
-            job.result?.complete(uri)
-            if (prefs.deleteAfter && job.fromQueue) deleteFromCamera(item)
+            _state.update { it.copy(completed = it.completed + 1, lastSaved = uri.toString()) }
+            complete(job, uri)
+            if (prefs.deleteAfter && job.fromBulk) {
+                if (savedSize == item.size) deleteFromCamera(item)
+                else AppLog.add("Not deleting ${item.filename}: saved $savedSize bytes, camera has ${item.size}")
+            }
         } catch (e: CancellationException) {
-            job.result?.cancel()
+            if (tasks.none { it === job }) job.result?.cancel()
             throw e
         } catch (e: Exception) {
-            if (droppedDuringReconnect(e)) {
-                AppLog.add("Download paused by reconnect: ${item.filename}: $e")
-                job.resumed = true
-                pending.addFirst(job)
-                _state.update { it.copy(queued = pending.size) }
+            if (droppedDuringReconnect(e) || manager.state.value !is ConnectionState.Connected) {
+                AppLog.add("Download paused by connection loss: ${item.filename}: $e")
                 return
             }
-            AppLog.add("Download failed: ${item.filename} (${_state.value.done} of ${item.size} bytes): $e")
-            _state.update { it.copy(failed = it.failed + 1, error = errorMessage(e)) }
-            job.result?.completeExceptionally(e)
+            if (e is StorageFullException || errorMessage(e) == R.string.err_storage_full) {
+                AppLog.add("Download stopped, phone storage full: ${item.filename}")
+                _state.update { it.copy(error = R.string.err_storage_full) }
+                stopped = true
+                return
+            }
+            onFailure(job, item, e)
+        } finally {
+            if (activeKey == job.key) activeKey = null
         }
+    }
+
+    /** One more failed attempt: retry after a delay, or give up after [MAX_ATTEMPTS]. */
+    private suspend fun onFailure(job: Task, item: CardItem, e: Exception) {
+        AppLog.add("Download failed: ${item.filename} (${_state.value.done} of ${item.size} bytes): $e")
+        job.attempts++
+        val message = app.getString(errorMessage(e))
+        if (job.result == null && job.attempts < MAX_ATTEMPTS) {
+            job.lastError = message
+            persist(job)
+            publish()
+            delay(RETRY_DELAYS_MS[job.attempts - 1])
+            return
+        }
+        fail(job, message)
+        _state.update { it.copy(error = errorMessage(e)) }
+        job.result?.completeExceptionally(e)
+    }
+
+    /** The handle no longer matches: forget it and wait for a fresh listing, unless that listing is already complete. */
+    private fun stale(job: Task, client: Any) {
+        live.remove(job.key)
+        AppLog.add("Object ${job.filename} changed or moved on the camera")
+        if (listingCompleteFor === client) {
+            fail(job, app.getString(R.string.err_not_on_card))
+            job.result?.completeExceptionally(IOException("Object ${job.filename} is no longer on the camera"))
+        }
+    }
+
+    private fun fail(job: Task, message: String) {
+        job.failed = true
+        job.lastError = message
+        persist(job)
+        _state.update { it.copy(failed = it.failed + 1) }
+        publish()
+    }
+
+    private fun complete(job: Task, uri: Uri) {
+        remove(job)
+        job.result?.complete(uri)
+        publish()
+    }
+
+    private fun remove(job: Task) {
+        tasks.remove(job)
+        val s = serial ?: return
+        dbScope.launch { db.removeQueued(s, job.key) }
+    }
+
+    private fun persist(job: Task) {
+        val s = serial ?: return
+        if (job.result != null) return
+        val rec = QueueRecord(job.key, if (job.failed) QUEUE_FAILED else QUEUE_PENDING, job.attempts, job.lastError, job.fromBulk)
+        dbScope.launch { db.saveQueued(s, rec) }
+    }
+
+    private fun publish() {
+        val waiting = tasks.filter { !it.failed }
+        val activeNow = activeKey?.takeIf { k -> tasks.any { it.key == k } }
+        _rows.value = tasks.map {
+            QueueRow(
+                it.key, it.filename, it.size,
+                when { it.failed -> RowStatus.FAILED; it.key == activeNow -> RowStatus.ACTIVE; else -> RowStatus.PENDING },
+                it.attempts, it.lastError,
+            )
+        }
+        _state.update {
+            it.copy(
+                queued = waiting.size - (if (activeNow != null) 1 else 0),
+                failedFiles = tasks.count { t -> t.failed },
+                bytesPending = waiting.sumOf { t -> t.size },
+                paused = !it.active && waiting.isNotEmpty(),
+            )
+        }
+    }
+
+    /** Needs the rest of the file for the `.part` plus a full copy for MediaStore. */
+    private fun requireSpace(item: CardItem, have: Long) {
+        val need = (item.size - have) + item.size
+        val free = minOf(
+            StatFs(app.filesDir.path).availableBytes,
+            runCatching { StatFs(Environment.getExternalStorageDirectory().path).availableBytes }.getOrDefault(Long.MAX_VALUE),
+        )
+        if (item.size > 0 && free < need) throw StorageFullException()
     }
 
     private fun partialFile(serial: String, item: CardItem): File {
@@ -216,14 +493,9 @@ class DownloadQueue(
         if (ok) _state.update { it.copy(deleted = it.deleted + 1) }
     }
 
-    /** Drops everything that is queued and stops the current file; used by the notification's Cancel action. */
-    fun cancelDownloads() = cancelAll(R.string.err_download_canceled)
-
-    private fun cancelAll(@StringRes reason: Int) {
-        worker?.cancel()
-        pending.forEach { it.result?.completeExceptionally(IllegalStateException("Camera disconnected")) }
-        val n = pending.size
-        pending.clear()
-        if (n > 0 || _state.value.active) _state.update { it.copy(failed = it.failed + n, error = reason, queued = 0) }
+    private companion object {
+        const val MAX_ATTEMPTS = 3
+        val RETRY_DELAYS_MS = longArrayOf(1_000, 5_000, 15_000)
+        const val LISTING_WAIT_MS = 60_000L
     }
 }

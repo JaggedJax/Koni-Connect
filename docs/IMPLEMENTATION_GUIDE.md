@@ -519,7 +519,7 @@ install them through **Obtainium** right away.
 
 Results of a UX and reliability review of the app as it stands after Phase 10. Goal: a user
 turns the camera on, opens the app, taps once, and photos arrive on the phone without the
-connection falling over. **Status:** sections A (13.1), B (13.2–13.5), C (13.6–13.10) are implemented; the rest is
+connection falling over. **Status:** sections A (13.1), B (13.2–13.5), C (13.6–13.10), D (13.11–13.17) are implemented; the rest is
 still **to be implemented**. Not yet done within A/B: the illustrated first-run help (plain text
 only), and the `ACCESS_LOCAL_NETWORK` request in 13.10, which waits for `targetSdk` 37.
 
@@ -801,6 +801,26 @@ whole file and cannot be cancelled, so thumbnails, previews and the keep-alive w
 **13.17 Auto-download (P2).** The out-and-about workflow in one switch: Settings → **Download
 new photos automatically**. On connect, and on each `ObjectAdded` event, enqueue new files that
 match the JPEG/RAW setting. Off by default.
+
+**Section D status.** Implemented, not compiled or tried on a device (the build could not fetch dependencies):
+- 13.11: `CatalogDb` v3 `queue` table; `DownloadQueue` keeps entries across disconnects and restarts, maps them to
+  new handles from the next card listing (`offerListing`), verifies each handle with one `GetObjectInfo`, retries 3×
+  (1 s / 5 s / 15 s, link drops not counted), stops on a full phone, checks free space, requests
+  `WRITE_EXTERNAL_STORAGE` on API ≤ 28, and deletes from the card only if the saved size matches. Not done: reusing
+  handles across a session-level reconnect.
+- 13.12: `ui/SyncBar` (bar + queue sheet with retry/clear/cancel) on Gallery and Remote, "Download N new (size)",
+  "Everything is already on this phone", notification **Open**, disconnect confirmation. Cancel works at chunk boundaries.
+- 13.13: preview has its own download state (progress ring, cancel, Saved · Open, error + Retry), front-of-queue and
+  never deletes from the card, one-time notification rationale, status-bar inset and scrim.
+- 13.14: `rememberSaveable` state (by item key), `inSampleSize` decoding, Loading/Ready/Failed, EXIF orientation of the
+  preview **(verify the camera's large thumb is not already rotated)**, pinch/double-tap zoom with the saved file used
+  when zoomed, video play badge. Not done: storing orientation in the catalog for grid thumbnails.
+- 13.15: stale cells dimmed with a spinner and a snackbar on tap, thumbnail retry, `ObjectAdded/Removed/StoreRemoved`
+  applied in place (Remote only re-reads the card if no event arrived), pull-to-refresh, `GetObjectPropList` listing
+  with fallback **(verify on D5300)**, selection as a set, Select all, tap a date header to select a day.
+- 13.16: `PtpPriority` scheduler in `PtpSession` (interactive → thumbnails → downloads → listing), Wi-Fi downloads in
+  1 MB `GetPartialObject` ranges **(measure throughput on the D5300)**, queue pauses during live view.
+- 13.17: Settings → **Download new photos automatically**.
 
 ### E. Smaller UX fixes
 

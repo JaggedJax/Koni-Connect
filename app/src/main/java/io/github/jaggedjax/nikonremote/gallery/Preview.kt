@@ -17,7 +17,8 @@ data class ExifSummary(
     val focalLength: String?,
 )
 
-class Preview(val jpeg: ByteArray?, val exif: ExifSummary?)
+/** [orientation] is the EXIF orientation tag (1 = upright) of the file the preview came from. */
+class Preview(val jpeg: ByteArray?, val exif: ExifSummary?, val orientation: Int = 1)
 
 /** Loads a screen-sized preview without downloading the whole file (guide 5.5). */
 class PreviewLoader(private val camera: NikonCamera, private val session: PtpSession, private val supported: (Int) -> Boolean) {
@@ -36,8 +37,12 @@ class PreviewLoader(private val camera: NikonCamera, private val session: PtpSes
             jpeg = if (item.kind == MediaKind.JPEG && head.size < item.size) JpegScan.outer(head) else JpegScan.largest(head)
         }
         if (jpeg == null) jpeg = tryOrNull { session.getThumb(item.handle) }
-        return Preview(jpeg, head?.let(::readExif))
+        return Preview(jpeg, head?.let(::readExif), head?.let(::readOrientation) ?: 1)
     }
+
+    private fun readOrientation(head: ByteArray): Int = runCatching {
+        ExifInterface(head.inputStream()).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
 
     private fun readExif(head: ByteArray): ExifSummary? = runCatching {
         val e = ExifInterface(head.inputStream())

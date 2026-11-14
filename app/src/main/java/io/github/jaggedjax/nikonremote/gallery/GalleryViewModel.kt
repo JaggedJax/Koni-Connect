@@ -7,13 +7,18 @@ import androidx.lifecycle.viewModelScope
 import io.github.jaggedjax.nikonremote.NikonRemoteApplication
 import io.github.jaggedjax.nikonremote.R
 import androidx.annotation.StringRes
+import io.github.jaggedjax.nikonremote.camera.ConnectionState
 import io.github.jaggedjax.nikonremote.camera.errorMessage
 import io.github.jaggedjax.nikonremote.settings.AppLog
 import io.github.jaggedjax.nikonremote.ptp.DevicePropCode
 import io.github.jaggedjax.nikonremote.ptp.CardBrowser
 import io.github.jaggedjax.nikonremote.ptp.CardItem
 import io.github.jaggedjax.nikonremote.ptp.MediaKind
+import io.github.jaggedjax.nikonremote.ptp.EventCode
+import io.github.jaggedjax.nikonremote.ptp.OpCode
+import io.github.jaggedjax.nikonremote.ptp.PtpEvent
 import io.github.jaggedjax.nikonremote.ptp.PtpIpClient
+import io.github.jaggedjax.nikonremote.ptp.PtpPriority
 import io.github.jaggedjax.nikonremote.ptp.PtpResponseException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +27,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -65,7 +71,21 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     private var thumbsSerial: String? = null
     private var previews: PreviewLoader? = null
 
+    /** Set when the card changed while a listing was running, or an event updated the list in place. */
+    private var eventsDuringLoad = false
+    private var eventsApplied = false
+
     init {
+        // Keep the queue and auto-download moving without the gallery on screen, and follow card events.
+        viewModelScope.launch {
+            manager.state.collectLatest { st ->
+                val c = manager.client
+                if (st !is ConnectionState.Connected || c == null) return@collectLatest
+                queue.attach(c.deviceInfo.serialNumber)
+                if (c !== client && (queue.hasPending() || queue.prefs.autoDownload)) load()
+                c.events.collect { handleEvent(c, it) }
+            }
+        }
         // Reload once a delete-after-download run finishes so removed files leave the grid.
         viewModelScope.launch {
             var reloaded = queue.state.value.deleted
@@ -115,10 +135,10 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Loads the listing unless it is already loaded for this connection and [generation]. */
     fun ensureLoaded(generation: Int) {
-        if (manager.client !== client || generation != loadedGeneration || _state.value.error != null) {
-            loadedGeneration = generation
-            load()
-        }
+        // A return from Remote only re-reads the card if no event already added the new shots.
+        val reload = manager.client !== client || _state.value.error != null || (generation != loadedGeneration && !eventsApplied)
+        loadedGeneration = generation
+        if (reload) load()
     }
 
     /** (Re)loads the card listing for the current connection. */
@@ -134,39 +154,17 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         previews = PreviewLoader(c.camera, c.session) { it in c.deviceInfo.operationsSupported }
+        eventsApplied = false
+        eventsDuringLoad = false
         job = viewModelScope.launch {
             nikon.keepAwake.hold {
                 queue.attach(serial)
                 val cached = withContext(Dispatchers.IO) { db.load(serial) }
                 _state.value = GalleryState(items = sorted(cached), loading = true)
                 try {
-                    val browser = CardBrowser(c.session)
-                    val handles = browser.listHandles()
-                    _state.update { it.copy(total = handles.size) }
-                    val live = LinkedHashMap<String, CardItem>()
-                    val page = ArrayList<CardItem>()
-                    var skipped = 0
-                    for ((i, pair) in handles.withIndex()) {
-                        // A refused object (still busy after retries, bad handle) is skipped; a dead link aborts the listing.
-                        val item = try {
-                            browser.item(pair.first, pair.second)
-                        } catch (e: PtpResponseException) {
-                            skipped++
-                            AppLog.add("Skipping object 0x${pair.second.toString(16)}: $e")
-                            null
-                        }
-                        if (item != null) { live[item.key] = item; page += item }
-                        if (i % PAGE == PAGE - 1 || i == handles.lastIndex) {
-                            publish(cached, live, i + 1, handles.size)
-                            val batch = page.toList()
-                            page.clear()
-                            if (batch.isNotEmpty()) withContext(Dispatchers.IO) { db.merge(serial, batch) }
-                        }
-                    }
-                    val finalList = sorted(live.values)
-                    _state.value = GalleryState(items = finalList, total = handles.size, loaded = handles.size)
-                    // Only prune the cache when every object was read; skipped ones may still be on the card.
-                    if (skipped == 0) withContext(Dispatchers.IO) { db.replace(serial, finalList) }
+                    withContext(PtpPriority.LISTING) { list(c, serial, cached) }
+                    if (queue.prefs.autoDownload) downloadNew()
+                    if (eventsDuringLoad) { eventsDuringLoad = false; load() }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -175,6 +173,92 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+    }
+
+    private suspend fun list(c: PtpIpClient, serial: String, cached: List<CardItem>) {
+        val browser = CardBrowser(c.session)
+        // One transaction for the whole card where the camera supports it; otherwise page through the objects.
+        if (OpCode.GET_OBJECT_PROP_LIST in c.deviceInfo.operationsSupported) {
+            val all = try {
+                browser.listWithProps()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            if (all != null) {
+                val list = sorted(all)
+                _state.value = GalleryState(items = list, total = list.size, loaded = list.size)
+                queue.offerListing(c, list, true)
+                withContext(Dispatchers.IO) { db.replace(serial, list) }
+                return
+            }
+            AppLog.add("GetObjectPropList not usable, listing object by object")
+        }
+        val handles = browser.listHandles()
+        _state.update { it.copy(total = handles.size) }
+        val live = LinkedHashMap<String, CardItem>()
+        val page = ArrayList<CardItem>()
+        var skipped = 0
+        for ((i, pair) in handles.withIndex()) {
+            // A refused object (still busy after retries, bad handle) is skipped; a dead link aborts the listing.
+            val item = try {
+                browser.item(pair.first, pair.second)
+            } catch (e: PtpResponseException) {
+                skipped++
+                AppLog.add("Skipping object 0x${pair.second.toString(16)}: $e")
+                null
+            }
+            if (item != null) { live[item.key] = item; page += item }
+            if (i % PAGE == PAGE - 1 || i == handles.lastIndex) {
+                publish(cached, live, i + 1, handles.size)
+                val batch = page.toList()
+                page.clear()
+                if (batch.isNotEmpty()) {
+                    queue.offerListing(c, batch, false)
+                    withContext(Dispatchers.IO) { db.merge(serial, batch) }
+                }
+            }
+        }
+        val finalList = sorted(live.values)
+        _state.value = GalleryState(items = finalList, total = handles.size, loaded = handles.size)
+        // A queued file missing from a complete listing is gone; skipped objects may still be on the card.
+        queue.offerListing(c, emptyList(), skipped == 0)
+        // Only prune the cache when every object was read.
+        if (skipped == 0) withContext(Dispatchers.IO) { db.replace(serial, finalList) }
+    }
+
+    private suspend fun handleEvent(c: PtpIpClient, ev: PtpEvent) {
+        if (client !== c) return
+        try {
+            when (ev.code) {
+                EventCode.OBJECT_ADDED -> ev.params.firstOrNull()?.let { addObject(c, it) }
+                EventCode.OBJECT_REMOVED -> ev.params.firstOrNull()?.let { removeObject(c, it) }
+                EventCode.STORE_REMOVED -> load()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.add("Card event 0x${ev.code.toString(16)} not applied: $e")
+        }
+    }
+
+    private suspend fun addObject(c: PtpIpClient, handle: Long) {
+        if (_state.value.loading) { eventsDuringLoad = true; return }
+        val item = withContext(PtpPriority.INTERACTIVE) { CardBrowser(c.session).item(handle) } ?: return
+        _state.update { s -> s.copy(items = sorted(s.items.filter { it.key != item.key } + item)) }
+        eventsApplied = true
+        queue.offerListing(c, listOf(item), false)
+        withContext(Dispatchers.IO) { db.merge(c.deviceInfo.serialNumber, listOf(item)) }
+        if (queue.prefs.autoDownload && queue.prefs.accepts(item) && item.key !in queue.downloaded.value) queue.enqueue(listOf(item))
+    }
+
+    private suspend fun removeObject(c: PtpIpClient, handle: Long) {
+        if (_state.value.loading) { eventsDuringLoad = true; return }
+        val gone = _state.value.items.firstOrNull { it.live && it.handle == handle } ?: return
+        _state.update { s -> s.copy(items = s.items.filter { it !== gone }) }
+        eventsApplied = true
+        withContext(Dispatchers.IO) { db.remove(c.deviceInfo.serialNumber, gone) }
     }
 
     private fun publish(cached: List<CardItem>, live: Map<String, CardItem>, done: Int, total: Int) {
@@ -186,7 +270,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         items.sortedWith(compareByDescending<CardItem> { it.captured }.thenByDescending { it.filename })
 
     suspend fun thumbnail(item: CardItem): Bitmap? = try {
-        withContext(Dispatchers.IO) { thumbs?.get(item) }
+        withContext(Dispatchers.IO + PtpPriority.THUMBNAIL) { thumbs?.get(item) }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -201,15 +285,22 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         null
     }
 
-    /** Queues the selected items, or every item not yet saved that matches the file-type option. */
-    fun download(keys: Collection<String>) {
+    /** Queues the selected items. [front] is for a single file the user is waiting on (preview). */
+    fun download(keys: Collection<String>, front: Boolean = false) {
         val chosen = _state.value.items.filter { it.key in keys }
-        queue.enqueue(chosen)
+        queue.enqueue(chosen, front = front, bulk = !front)
     }
 
-    fun downloadNew() {
-        val saved = queue.downloaded.value
-        queue.enqueue(_state.value.items.filter { it.live && it.key !in saved && queue.prefs.accepts(it) })
+    /** Live items not saved yet that match the file-type option. */
+    fun newItems(saved: Set<String> = queue.downloaded.value): List<CardItem> =
+        _state.value.items.filter { it.live && it.key !in saved && queue.prefs.accepts(it) }
+
+    fun downloadNew() = queue.enqueue(newItems())
+
+    /** Decodes the saved copy of an item to at most [maxDim] pixels, for zooming past the camera preview. */
+    suspend fun decodeSaved(item: CardItem, maxDim: Int): Bitmap? {
+        val uri = queue.uriOf(item.key) ?: return null
+        return withContext(Dispatchers.IO) { decodeBitmap(getApplication<Application>().contentResolver, uri, maxDim) }
     }
 
     suspend fun saveForShare(item: CardItem) = queue.ensureDownloaded(item)

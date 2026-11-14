@@ -2,14 +2,45 @@ package io.github.jaggedjax.nikonremote.ui
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.text.format.Formatter
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.draw.alpha
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import androidx.core.content.ContextCompat
+import io.github.jaggedjax.nikonremote.download.DownloadState
+import io.github.jaggedjax.nikonremote.download.QueueRow
+import io.github.jaggedjax.nikonremote.download.RowStatus
+import io.github.jaggedjax.nikonremote.gallery.decodeJpeg
+import io.github.jaggedjax.nikonremote.gallery.ExifSummary
+import kotlinx.coroutines.delay
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import io.github.jaggedjax.nikonremote.download.FileMode
@@ -53,7 +84,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,7 +105,6 @@ import io.github.jaggedjax.nikonremote.camera.errorMessage
 import io.github.jaggedjax.nikonremote.settings.AppLog
 import io.github.jaggedjax.nikonremote.gallery.GalleryFilter
 import io.github.jaggedjax.nikonremote.gallery.GalleryViewModel
-import io.github.jaggedjax.nikonremote.gallery.Preview
 import io.github.jaggedjax.nikonremote.gallery.filtered
 import io.github.jaggedjax.nikonremote.ptp.CardItem
 import io.github.jaggedjax.nikonremote.ptp.MediaKind
@@ -94,8 +123,15 @@ private fun Banner(text: String, action: String?, onAction: () -> Unit) {
 }
 
 private sealed interface GridEntry {
-    data class Header(val title: String) : GridEntry
+    data class Header(val title: String, val keys: List<String>) : GridEntry
     data class Photo(val item: CardItem, val index: Int) : GridEntry
+}
+
+private val SetSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })
+
+private fun openSaved(context: android.content.Context, uri: Uri, item: CardItem) {
+    val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, MediaSaver.mimeType(item)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    runCatching { context.startActivity(view) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -105,15 +141,49 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
     val online = connection is ConnectionState.Connected
     val downloaded by vm.queue.downloaded.collectAsState()
     val dl by vm.queue.state.collectAsState()
+    val rows by vm.queue.rows.collectAsState()
     val status by vm.status.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    fun say(res: Int) { scope.launch { snackbar.showSnackbar(context.getString(res)) } }
     var sharing by remember { mutableStateOf(false) }
     var shareError by remember { mutableStateOf<Int?>(null) }
+
+    // Notifications are asked for once, with a rationale; saving on Android 8/9 needs the storage permission.
+    var rationale by rememberSaveable { mutableStateOf(false) }
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     fun ensureNotifications() {
-        if (Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (Build.VERSION.SDK_INT < 33 || vm.queue.prefs.notificationsAsked) return
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        rationale = true
     }
+    var afterStorage by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val storagePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        val action = afterStorage
+        afterStorage = null
+        if (ok) action?.invoke() else say(R.string.storage_permission_denied)
+    }
+    fun withStorage(action: () -> Unit) {
+        val needed = Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        if (needed) { afterStorage = action; storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE) } else action()
+    }
+    fun startDownload(action: () -> Unit) = withStorage { ensureNotifications(); action() }
+    if (rationale) {
+        AlertDialog(
+            onDismissRequest = { rationale = false; vm.queue.prefs.notificationsAsked = true },
+            text = { Text(stringResource(R.string.notif_rationale)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    rationale = false
+                    vm.queue.prefs.notificationsAsked = true
+                    if (Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }) { Text(stringResource(R.string.ok)) }
+            },
+        )
+    }
+
     fun share(item: CardItem) {
         if (sharing) return
         sharing = true
@@ -137,42 +207,55 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
             }
         }
     }
-    var filter by remember { mutableStateOf(GalleryFilter.ALL) }
-    var previewIndex by remember { mutableStateOf<Int?>(null) }
-    val selected = remember { mutableStateListOf<String>() }
 
-    // Returning from Settings keeps the listing; [refreshKey] changes after Remote, which may add shots.
+    var filter by rememberSaveable { mutableStateOf(GalleryFilter.ALL) }
+    var previewKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var selected by rememberSaveable(stateSaver = SetSaver) { mutableStateOf(emptySet<String>()) }
+
+    // Returning from Settings keeps the listing; [refreshKey] changes after Remote, which re-reads only if no event added its shots.
     LaunchedEffect(serial, refreshKey, online) { if (online) vm.ensureLoaded(refreshKey) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(serial, lifecycle, online) { if (online) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.pollStatus() } }
 
     val shown = remember(state.items, filter, downloaded) { state.items.filtered(filter, downloaded) }
+    val fresh = remember(state.items, downloaded, dl.queued) { vm.newItems(downloaded) }
     val dateFormat = remember { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM) }
     val entries = remember(shown) {
         buildList {
             var last: String? = null
             shown.forEachIndexed { i, item ->
                 val day = item.captured?.toLocalDate()?.format(dateFormat) ?: ""
-                if (day != last) { add(GridEntry.Header(day)); last = day }
+                if (day != last) {
+                    add(GridEntry.Header(day, shown.filter { (it.captured?.toLocalDate()?.format(dateFormat) ?: "") == day }.map { it.key }))
+                    last = day
+                }
                 add(GridEntry.Photo(item, i))
             }
         }
     }
 
-    BackHandler(enabled = previewIndex != null || selected.isNotEmpty()) {
-        if (previewIndex != null) previewIndex = null else selected.clear()
+    BackHandler(enabled = previewKey != null || selected.isNotEmpty()) {
+        if (previewKey != null) previewKey = null else selected = emptySet()
     }
 
-    previewIndex?.let { start ->
+    // The previewed photo can vanish from the list (deleted from the card); close once the listing has settled.
+    val previewIndex = previewKey?.let { k -> shown.indexOfFirst { it.key == k } }
+    LaunchedEffect(previewKey, previewIndex, state.loading) { if (previewKey != null && previewIndex == -1 && !state.loading) previewKey = null }
+    if (previewKey != null && previewIndex != null && previewIndex >= 0) {
         PreviewPager(
-            shown, start.coerceIn(0, (shown.size - 1).coerceAtLeast(0)), vm, downloaded, sharing, shareError,
-            onDownload = { if (online) { ensureNotifications(); vm.download(listOf(it.key)) } },
-            onShare = { if (online) share(it) },
-        ) { previewIndex = null }
+            shown, previewIndex, vm, downloaded, rows, dl, online, sharing, shareError,
+            onDownload = { item -> if (online) startDownload { vm.download(listOf(item.key), front = true) } },
+            onCancel = vm.queue::cancel,
+            onRetry = { vm.queue.retryFailed(it) },
+            onOpen = { item, uri -> openSaved(context, uri, item) },
+            onShare = { item -> if (online) withStorage { share(item) } },
+            onCurrent = { previewKey = it },
+        ) { previewKey = null }
         return
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
                 title = {
@@ -182,17 +265,15 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
                 },
                 actions = {
                     if (selected.isEmpty()) {
-                        TextButton(onClick = { ensureNotifications(); vm.downloadNew() }, enabled = online && !state.loading) {
-                            Text(stringResource(R.string.download_new))
-                        }
                         TextButton(onClick = onRemote, enabled = online) { Text(stringResource(R.string.remote)) }
                         TextButton(onClick = onSettings) { Text(stringResource(R.string.settings)) }
                         TextButton(onClick = onDisconnect) { Text(stringResource(R.string.disconnect)) }
                     } else {
-                        TextButton(onClick = { ensureNotifications(); vm.download(selected.toList()); selected.clear() }, enabled = online) {
+                        TextButton(onClick = { startDownload { vm.download(selected); selected = emptySet() } }, enabled = online) {
                             Text(stringResource(R.string.download))
                         }
-                        TextButton(onClick = { selected.clear() }) { Text(stringResource(R.string.clear_selection)) }
+                        TextButton(onClick = { selected = shown.mapTo(HashSet()) { it.key } }) { Text(stringResource(R.string.select_all)) }
+                        TextButton(onClick = { selected = emptySet() }) { Text(stringResource(R.string.clear_selection)) }
                     }
                 },
             )
@@ -215,18 +296,21 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
             status.summary(context)?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
             }
-            if (dl.active) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    Text(
-                        stringResource(R.string.downloading_n, dl.current ?: "", dl.completed + 1, dl.completed + dl.queued + 1),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    if (dl.total > 0) LinearProgressIndicator(progress = { dl.done.toFloat() / dl.total }, modifier = Modifier.fillMaxWidth())
-                    else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            if (online && !state.loading && state.error == null && state.items.isNotEmpty()) {
+                if (fresh.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            stringResource(R.string.download_new_count, fresh.size, Formatter.formatShortFileSize(context, fresh.sumOf { it.size })),
+                            Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                        )
+                        TextButton(onClick = { startDownload { vm.downloadNew() } }) { Text(stringResource(R.string.download)) }
+                    }
+                } else {
+                    Text(stringResource(R.string.all_synced), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                 }
             }
-            dl.error?.let {
-                Text(stringResource(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
+            if (dl.error != null && !dl.active) {
+                Text(stringResource(dl.error!!), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
             }
             if (state.loading && online) {
                 Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -243,40 +327,46 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
             if (!state.loading && state.error == null && shown.isEmpty()) {
                 Text(stringResource(R.string.no_photos), modifier = Modifier.padding(24.dp))
             }
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(110.dp),
-                contentPadding = PaddingValues(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                items(
-                    entries,
-                    key = { if (it is GridEntry.Photo) it.item.key else (it as GridEntry.Header).title },
-                    span = { if (it is GridEntry.Header) GridItemSpan(maxLineSpan) else GridItemSpan(1) },
-                ) { entry ->
-                    when (entry) {
-                        is GridEntry.Header -> Text(
-                            entry.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-                        )
-                        is GridEntry.Photo -> Cell(
-                            entry.item, vm, entry.item.key in selected, entry.item.key in downloaded,
-                            onClick = {
-                                if (selected.isNotEmpty()) toggle(selected, entry.item.key)
-                                else if (entry.item.live) previewIndex = entry.index
-                            },
-                            onLongClick = { toggle(selected, entry.item.key) },
-                        )
+            PullToRefreshBox(isRefreshing = state.loading && online, onRefresh = { if (online) vm.load() }, modifier = Modifier.fillMaxSize()) {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(110.dp),
+                    contentPadding = PaddingValues(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(
+                        entries,
+                        key = { if (it is GridEntry.Photo) it.item.key else (it as GridEntry.Header).title },
+                        span = { if (it is GridEntry.Header) GridItemSpan(maxLineSpan) else GridItemSpan(1) },
+                    ) { entry ->
+                        when (entry) {
+                            is GridEntry.Header -> Text(
+                                entry.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(onClickLabel = stringResource(R.string.select_day)) {
+                                        selected = if (selected.containsAll(entry.keys)) selected - entry.keys.toSet() else selected + entry.keys
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                            )
+                            is GridEntry.Photo -> Cell(
+                                entry.item, vm, entry.item.key in selected, entry.item.key in downloaded, reading = state.loading && online,
+                                onClick = {
+                                    if (selected.isNotEmpty()) selected = if (entry.item.key in selected) selected - entry.item.key else selected + entry.item.key
+                                    else if (entry.item.live) previewKey = entry.item.key
+                                    else say(if (state.loading && online) R.string.still_reading else R.string.camera_not_connected)
+                                },
+                                onLongClick = { selected = if (entry.item.key in selected) selected - entry.item.key else selected + entry.item.key },
+                            )
+                        }
                     }
                 }
             }
         }
     }
 }
-
-private fun toggle(list: MutableList<String>, key: String) { if (!list.remove(key)) list.add(key) }
 
 @Composable
 private fun filterLabel(f: GalleryFilter) = stringResource(
@@ -291,10 +381,11 @@ private fun filterLabel(f: GalleryFilter) = stringResource(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Cell(item: CardItem, vm: GalleryViewModel, selected: Boolean, saved: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun Cell(item: CardItem, vm: GalleryViewModel, selected: Boolean, saved: Boolean, reading: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     // Leaving composition (scrolled away) cancels the load, which drops it from the camera queue.
-    val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, item.key) {
-        value = vm.thumbnail(item)?.asImageBitmap()
+    // Keyed on `live` so a cell reloads once the camera is back; one retry covers a transient miss.
+    val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, item.key, item.live) {
+        value = vm.thumbnail(item)?.asImageBitmap() ?: if (item.live) { delay(1_000); vm.thumbnail(item)?.asImageBitmap() } else null
     }
     val kind = stringResource(
         when (item.kind) { MediaKind.JPEG -> R.string.filter_jpeg; MediaKind.RAW -> R.string.filter_raw; MediaKind.VIDEO -> R.string.filter_video },
@@ -319,11 +410,8 @@ private fun Cell(item: CardItem, vm: GalleryViewModel, selected: Boolean, saved:
                 if (state.isNotEmpty()) stateDescription = state
             },
     ) {
-        bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-        Badge(
-            when (item.kind) { MediaKind.JPEG -> "JPEG"; MediaKind.RAW -> "RAW"; MediaKind.VIDEO -> "VIDEO" },
-            Modifier.align(Alignment.TopStart),
-        )
+        bitmap?.let { Image(it, null, Modifier.fillMaxSize().alpha(if (item.live) 1f else 0.5f), contentScale = ContentScale.Crop) }
+        Badge(kind.uppercase(), Modifier.align(Alignment.TopStart))
         Text(
             item.filename,
             style = MaterialTheme.typography.labelSmall,
@@ -331,6 +419,9 @@ private fun Cell(item: CardItem, vm: GalleryViewModel, selected: Boolean, saved:
             maxLines = 1,
             modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Color(0x99000000)).padding(horizontal = 4.dp),
         )
+        if (!item.live && reading) {
+            CircularProgressIndicator(Modifier.align(Alignment.Center).size(24.dp), strokeWidth = 2.dp)
+        }
         if (saved) {
             Text(
                 "✓", color = Color.White, style = MaterialTheme.typography.labelMedium,
@@ -356,59 +447,163 @@ private fun Badge(text: String, modifier: Modifier) {
 
 @Composable
 private fun PreviewPager(
-    items: List<CardItem>, start: Int, vm: GalleryViewModel, downloaded: Set<String>, sharing: Boolean, shareError: Int?,
-    onDownload: (CardItem) -> Unit, onShare: (CardItem) -> Unit, onClose: () -> Unit,
+    items: List<CardItem>, start: Int, vm: GalleryViewModel, downloaded: Set<String>, rows: List<QueueRow>, dl: DownloadState,
+    online: Boolean, sharing: Boolean, shareError: Int?,
+    onDownload: (CardItem) -> Unit, onCancel: (String) -> Unit, onRetry: (String) -> Unit,
+    onOpen: (CardItem, Uri) -> Unit, onShare: (CardItem) -> Unit, onCurrent: (String) -> Unit, onClose: () -> Unit,
 ) {
     if (items.isEmpty()) { onClose(); return }
-    val pager = rememberPagerState(initialPage = start) { items.size }
+    val pager = rememberPagerState(initialPage = start.coerceIn(0, items.lastIndex)) { items.size }
+    LaunchedEffect(pager) {
+        androidx.compose.runtime.snapshotFlow { pager.currentPage }.collect { page -> items.getOrNull(page)?.let { onCurrent(it.key) } }
+    }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 0) { page ->
-            PreviewPage(items[page], vm)
+        HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 0, key = { items.getOrNull(it)?.key ?: it }) { page ->
+            val item = items.getOrNull(page) ?: return@HorizontalPager
+            PreviewPage(item, vm, if (item.key in downloaded) vm.queue.uriOf(item.key) else null, onOpen)
         }
         val current = items[pager.currentPage.coerceIn(0, items.lastIndex)]
-        Row(Modifier.align(Alignment.TopStart).fillMaxWidth().padding(top = 32.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onClose) { Text(stringResource(R.string.close), color = Color.White) }
-            Box(Modifier.weight(1f))
-            if (current.key in downloaded) {
-                Text(stringResource(R.string.saved), color = Color.White, style = MaterialTheme.typography.labelLarge)
-            } else {
-                TextButton(onClick = { onDownload(current) }, enabled = current.live) {
-                    Text(stringResource(R.string.download), color = Color.White)
+        val savedUri = if (current.key in downloaded) vm.queue.uriOf(current.key) else null
+        val row = rows.firstOrNull { it.key == current.key }
+        Column(
+            Modifier.align(Alignment.TopStart).fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(Color(0xB3000000), Color.Transparent)))
+                .windowInsetsPadding(WindowInsets.statusBars),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onClose, colors = previewButtonColors()) { Text(stringResource(R.string.close)) }
+                Box(Modifier.weight(1f))
+                when {
+                    savedUri != null -> {
+                        Text(stringResource(R.string.saved), color = Color.White, style = MaterialTheme.typography.labelLarge)
+                        TextButton(onClick = { onOpen(current, savedUri) }, colors = previewButtonColors()) { Text(stringResource(R.string.open)) }
+                    }
+                    row?.status == RowStatus.FAILED -> TextButton(onClick = { onRetry(current.key) }, colors = previewButtonColors()) { Text(stringResource(R.string.retry)) }
+                    row != null -> {
+                        if (dl.currentKey == current.key && dl.total > 0) {
+                            CircularProgressIndicator(progress = { (dl.done.toFloat() / dl.total).coerceIn(0f, 1f) }, modifier = Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp)
+                        } else {
+                            CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp)
+                        }
+                        TextButton(onClick = { onCancel(current.key) }, colors = previewButtonColors()) { Text(stringResource(R.string.cancel)) }
+                    }
+                    else -> TextButton(onClick = { onDownload(current) }, enabled = online && current.live, colors = previewButtonColors()) {
+                        Text(stringResource(R.string.download))
+                    }
+                }
+                TextButton(onClick = { onShare(current) }, enabled = online && current.live && !sharing, colors = previewButtonColors()) {
+                    Text(stringResource(R.string.share))
                 }
             }
-            TextButton(onClick = { onShare(current) }, enabled = current.live && !sharing) {
-                Text(stringResource(R.string.share), color = Color.White)
+            val note = when {
+                row?.status == RowStatus.FAILED -> row.error ?: stringResource(R.string.queue_failed)
+                savedUri == null && (!online || !current.live) -> stringResource(R.string.waiting_for_camera)
+                else -> null
             }
-        }
-        shareError?.let {
-            Text(stringResource(it), color = Color(0xFFFF8A80), modifier = Modifier.align(Alignment.TopStart).padding(top = 80.dp, start = 16.dp))
+            note?.let {
+                Text(
+                    it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                    color = if (row?.status == RowStatus.FAILED) Color(0xFFFF8A80) else Color.White.copy(alpha = 0.8f),
+                )
+            }
+            shareError?.let {
+                Text(stringResource(it), color = Color(0xFFFF8A80), modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+            }
         }
     }
 }
 
+/** White on the black preview, with a visibly dimmed disabled state. */
 @Composable
-private fun PreviewPage(item: CardItem, vm: GalleryViewModel) {
-    val preview by produceState<Preview?>(null, item.key) { value = vm.preview(item) }
-    val image by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, preview) {
-        value = preview?.jpeg?.let { b ->
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap()
+private fun previewButtonColors() = ButtonDefaults.textButtonColors(contentColor = Color.White, disabledContentColor = Color.White.copy(alpha = 0.38f))
+
+private sealed interface PreviewUi {
+    data object Loading : PreviewUi
+    data object Offline : PreviewUi
+    data object Failed : PreviewUi
+    class Ready(val image: androidx.compose.ui.graphics.ImageBitmap, val exif: ExifSummary?) : PreviewUi
+}
+
+@Composable
+private fun PreviewPage(item: CardItem, vm: GalleryViewModel, savedUri: Uri?, onOpen: (CardItem, Uri) -> Unit) {
+    val context = LocalContext.current
+    val maxDim = remember { context.resources.displayMetrics.let { maxOf(it.widthPixels, it.heightPixels) } }
+    var attempt by remember { mutableIntStateOf(0) }
+    val ui by produceState<PreviewUi>(PreviewUi.Loading, item.key, item.live, attempt) {
+        if (!item.live) { value = PreviewUi.Offline; return@produceState }
+        value = PreviewUi.Loading
+        if (item.kind == MediaKind.VIDEO) {
+            value = vm.thumbnail(item)?.asImageBitmap()?.let { PreviewUi.Ready(it, null) } ?: PreviewUi.Failed
+            return@produceState
+        }
+        val p = vm.preview(item)
+        val bytes = p?.jpeg
+        val bmp = if (p != null && bytes != null) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { decodeJpeg(bytes, maxDim, p.orientation) }
+        } else null
+        value = if (bmp != null) PreviewUi.Ready(bmp.asImageBitmap(), p?.exif) else PreviewUi.Failed
+    }
+
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    var box by remember { mutableStateOf(IntSize.Zero) }
+    val transform = rememberTransformableState { zoom, pan, _ ->
+        val s = (scale * zoom).coerceIn(1f, 6f)
+        val maxX = box.width * (s - 1f) / 2f
+        val maxY = box.height * (s - 1f) / 2f
+        scale = s
+        offset = if (s <= 1f) Offset.Zero else Offset((offset.x + pan.x).coerceIn(-maxX, maxX), (offset.y + pan.y).coerceIn(-maxY, maxY))
+    }
+    // Past the camera preview's resolution, use the saved full-size file when there is one.
+    val zoomedIn = scale > 1.5f
+    val full by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, item.key, savedUri, zoomedIn) {
+        value = if (zoomedIn && savedUri != null && item.kind == MediaKind.JPEG) vm.decodeSaved(item, maxDim * 2)?.asImageBitmap() else null
+    }
+
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier.weight(1f).fillMaxWidth().onSizeChanged { box = it }
+                .pointerInput(Unit) {
+                    detectTapGestures(onDoubleTap = { if (scale > 1f) { scale = 1f; offset = Offset.Zero } else scale = 2.5f })
+                }
+                .transformable(transform, canPan = { scale > 1f }),
+            contentAlignment = Alignment.Center,
+        ) {
+            when (val u = ui) {
+                is PreviewUi.Ready -> {
+                    Image(
+                        full ?: u.image, item.filename,
+                        Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y },
+                        contentScale = ContentScale.Fit,
+                    )
+                    if (item.kind == MediaKind.VIDEO) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                "▶", color = Color.White, style = MaterialTheme.typography.headlineLarge,
+                                modifier = Modifier.clip(CircleShape).background(Color(0x99000000)).padding(horizontal = 20.dp, vertical = 12.dp),
+                            )
+                            if (savedUri != null) {
+                                TextButton(onClick = { onOpen(item, savedUri) }, colors = previewButtonColors()) { Text(stringResource(R.string.play)) }
+                            } else {
+                                Text(stringResource(R.string.download_to_play), color = Color.White, modifier = Modifier.padding(top = 8.dp))
+                            }
+                        }
+                    }
+                }
+                PreviewUi.Loading -> CircularProgressIndicator()
+                PreviewUi.Offline -> Text(stringResource(R.string.waiting_for_camera), color = Color.White)
+                PreviewUi.Failed -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(stringResource(R.string.no_preview), color = Color.White)
+                    TextButton(onClick = { attempt++ }, colors = previewButtonColors()) { Text(stringResource(R.string.retry)) }
+                }
             }
         }
-    }
-    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            val img = image
-            if (img != null) Image(img, item.filename, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-            else if (preview == null) CircularProgressIndicator()
-            else Text(stringResource(R.string.no_preview), color = Color.White)
-        }
-        val e = preview?.exif
+        val e = (ui as? PreviewUi.Ready)?.exif
         val lines = listOfNotNull(
             item.filename + "  " + (item.captured?.format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM)) ?: ""),
             listOfNotNull(
                 if (item.width > 0) "${item.width}×${item.height}" else null,
-                "%.1f MB".format(item.size / 1_048_576.0),
+                Formatter.formatShortFileSize(context, item.size),
             ).joinToString("  ·  "),
             e?.camera,
             e?.let { listOfNotNull(it.exposure, it.aperture, it.iso, it.focalLength).joinToString("  ·  ").ifBlank { null } },

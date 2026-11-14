@@ -83,6 +83,14 @@ class MediaSaver(private val context: Context, private val folder: () -> String 
         )
     }
 
+    /** Size in bytes of a saved entry, or -1 if it cannot be read. */
+    fun sizeOf(uri: Uri): Long = runCatching {
+        if (uri.scheme == "file") return@runCatching File(uri.path!!).length()
+        resolver.query(uri, arrayOf(MediaStore.MediaColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getLong(0) else -1L
+        } ?: -1L
+    }.getOrDefault(-1L)
+
     private fun dateTaken(item: CardItem): Long? =
         item.captured?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()
 

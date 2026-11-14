@@ -35,8 +35,9 @@ object PtpDate {
 }
 
 /** Maps an object to a displayable kind, or null for folders and unsupported files. */
-fun ObjectInfo.mediaKind(): MediaKind? {
-    if (isFolder) return null
+fun ObjectInfo.mediaKind(): MediaKind? = if (isFolder) null else mediaKindOf(format, filename)
+
+internal fun mediaKindOf(format: Int, filename: String): MediaKind? {
     val ext = filename.substringAfterLast('.', "").lowercase()
     return when {
         format == ObjectFormat.EXIF_JPEG || ext == "jpg" || ext == "jpeg" -> MediaKind.JPEG
@@ -74,14 +75,48 @@ class CardBrowser(private val session: PtpSession) {
         return out
     }
 
+    /** Like [item] for a handle reported by an event, taking the storage from the object itself. */
+    suspend fun item(handle: Long): CardItem? = read(null, handle)
+
     /** Null for folders and file types the app does not show. */
-    suspend fun item(storageId: Long, handle: Long): CardItem? {
+    suspend fun item(storageId: Long, handle: Long): CardItem? = read(storageId, handle)
+
+    private suspend fun read(storageId: Long?, handle: Long): CardItem? {
         val info = session.getObjectInfo(handle)
         val kind = info.mediaKind() ?: return null
         return CardItem(
-            storageId, handle, info.filename, info.compressedSize, info.captureDate,
+            storageId ?: info.storageId, handle, info.filename, info.compressedSize, info.captureDate,
             kind, info.imageWidth, info.imageHeight,
         )
+    }
+
+    /**
+     * Lists every object with one GetObjectPropList transaction, or returns null if the camera cannot
+     * (callers then fall back to [listHandles] + [item]). Items that are not photos or videos are dropped.
+     */
+    suspend fun listWithProps(): List<CardItem>? {
+        val data = try {
+            session.getObjectPropList(0, 0, PropList.ALL, 0, PropList.DEPTH_ALL)
+        } catch (e: PtpResponseException) {
+            return null
+        }
+        val items = try {
+            PropList.parse(data)
+        } catch (e: PtpException) {
+            return null
+        }
+        val storages = session.getStorageIds().filter { it and 0xFFFF != 0L }
+        val out = ArrayList<CardItem>()
+        for (p in items) {
+            val name = p.filename ?: return null
+            val kind = mediaKindOf(p.format, name) ?: continue
+            if (p.format == ObjectFormat.ASSOCIATION) continue
+            out += CardItem(
+                p.storageId ?: storages.firstOrNull() ?: return null, p.handle, name, p.size ?: return null,
+                p.captureDate.orEmpty(), kind, p.width ?: 0, p.height ?: 0,
+            )
+        }
+        return out.asReversed()
     }
 
     private companion object {

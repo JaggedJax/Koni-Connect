@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -157,14 +158,23 @@ class CameraService : Service() {
     private fun notifyDone(s: DownloadState) {
         val text = if (s.failed > 0) getString(R.string.download_done_failed, s.completed, s.failed)
         else getString(R.string.download_done, s.completed)
-        val n = NotificationCompat.Builder(this, CHANNEL)
+        val b = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
             .setContentIntent(open())
             .setAutoCancel(true)
-            .build()
-        getSystemService(NotificationManager::class.java).notify(DONE_NOTIFICATION_ID, n)
+        // Open shows the file saved last (the newest of the run).
+        s.lastSaved?.let { saved ->
+            val uri = Uri.parse(saved)
+            val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, contentResolver.getType(uri) ?: "image/*")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            b.addAction(
+                0, getString(R.string.open),
+                PendingIntent.getActivity(this, 3, view, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT),
+            )
+        }
+        getSystemService(NotificationManager::class.java).notify(DONE_NOTIFICATION_ID, b.build())
     }
 
     private companion object {
