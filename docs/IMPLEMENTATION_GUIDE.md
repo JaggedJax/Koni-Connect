@@ -519,7 +519,7 @@ install them through **Obtainium** right away.
 
 Results of a UX and reliability review of the app as it stands after Phase 10. Goal: a user
 turns the camera on, opens the app, taps once, and photos arrive on the phone without the
-connection falling over. **Status:** sections A (13.1), B (13.2–13.5), C (13.6, 13.7, 13.10) and 13.8 are implemented; the rest is
+connection falling over. **Status:** sections A (13.1), B (13.2–13.5), C (13.6–13.10) are implemented; the rest is
 still **to be implemented**. Not yet done within A/B: the illustrated first-run help (plain text
 only), and the `ACCESS_LOCAL_NETWORK` request in 13.10, which waits for `targetSdk` 37.
 

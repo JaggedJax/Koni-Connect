@@ -61,11 +61,16 @@ class CatalogDb(context: Context) : SQLiteOpenHelper(context, "catalog.db", null
     }
 
     /** Replaces everything cached for [serial] with [items]. */
-    fun replace(serial: String, items: List<CardItem>) {
+    fun replace(serial: String, items: List<CardItem>) = write(serial, items, clear = true)
+
+    /** Adds or updates [items] without removing anything, so a partial listing still leaves a cache. */
+    fun merge(serial: String, items: List<CardItem>) = write(serial, items, clear = false)
+
+    private fun write(serial: String, items: List<CardItem>, clear: Boolean) {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            db.delete("items", "serial=?", arrayOf(serial))
+            if (clear) db.delete("items", "serial=?", arrayOf(serial))
             for (i in items) {
                 val v = ContentValues().apply {
                     put("serial", serial); put("filename", i.filename); put("size", i.size)
