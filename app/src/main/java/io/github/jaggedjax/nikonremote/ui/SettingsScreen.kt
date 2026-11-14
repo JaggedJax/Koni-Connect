@@ -3,6 +3,7 @@ package io.github.jaggedjax.nikonremote.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -117,14 +118,27 @@ fun SettingsScreen(app: AppPrefs, downloads: DownloadPrefs, onBack: () -> Unit) 
             SwitchRow(R.string.auto_reconnect, autoReconnect) { autoReconnect = it; app.autoReconnect = it }
 
             Section(R.string.section_support)
-            OutlinedButton(
-                onClick = {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("Nikon Remote log", AppLog.dump(context)))
-                    copied = true
-                },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            ) { Text(stringResource(if (copied) R.string.log_copied else R.string.copy_log)) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("Nikon Remote log", AppLog.dump(context)))
+                        copied = true
+                    },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                ) { Text(stringResource(if (copied) R.string.log_copied else R.string.copy_log)) }
+                OutlinedButton(
+                    onClick = {
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "Nikon Remote log")
+                            putExtra(Intent.EXTRA_TEXT, AppLog.dump(context))
+                        }
+                        context.startActivity(Intent.createChooser(send, null))
+                    },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                ) { Text(stringResource(R.string.share_log)) }
+            }
         }
     }
 

@@ -70,6 +70,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.jaggedjax.nikonremote.R
+import io.github.jaggedjax.nikonremote.camera.errorMessage
+import io.github.jaggedjax.nikonremote.settings.AppLog
 import io.github.jaggedjax.nikonremote.gallery.GalleryFilter
 import io.github.jaggedjax.nikonremote.gallery.GalleryViewModel
 import io.github.jaggedjax.nikonremote.gallery.Preview
@@ -94,7 +96,7 @@ fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, onRem
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sharing by remember { mutableStateOf(false) }
-    var shareError by remember { mutableStateOf<String?>(null) }
+    var shareError by remember { mutableStateOf<Int?>(null) }
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     fun ensureNotifications() {
         if (Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -115,7 +117,8 @@ fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, onRem
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                shareError = e.message ?: e.javaClass.simpleName
+                AppLog.add("Share failed: ${item.filename}: $e")
+                shareError = errorMessage(e)
             } finally {
                 sharing = false
             }
@@ -205,7 +208,7 @@ fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, onRem
                 }
             }
             dl.error?.let {
-                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
+                Text(stringResource(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
             }
             if (state.loading) {
                 Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -215,7 +218,7 @@ fun GalleryScreen(serial: String, model: String, onDisconnect: () -> Unit, onRem
             }
             state.error?.let {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp)) {
-                    Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+                    Text(stringResource(it), color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
                     TextButton(onClick = vm::load) { Text(stringResource(R.string.retry)) }
                 }
             }
@@ -335,7 +338,7 @@ private fun Badge(text: String, modifier: Modifier) {
 
 @Composable
 private fun PreviewPager(
-    items: List<CardItem>, start: Int, vm: GalleryViewModel, downloaded: Set<String>, sharing: Boolean, shareError: String?,
+    items: List<CardItem>, start: Int, vm: GalleryViewModel, downloaded: Set<String>, sharing: Boolean, shareError: Int?,
     onDownload: (CardItem) -> Unit, onShare: (CardItem) -> Unit, onClose: () -> Unit,
 ) {
     if (items.isEmpty()) { onClose(); return }
@@ -360,7 +363,7 @@ private fun PreviewPager(
             }
         }
         shareError?.let {
-            Text(it, color = Color(0xFFFF8A80), modifier = Modifier.align(Alignment.TopStart).padding(top = 80.dp, start = 16.dp))
+            Text(stringResource(it), color = Color(0xFFFF8A80), modifier = Modifier.align(Alignment.TopStart).padding(top = 80.dp, start = 16.dp))
         }
     }
 }

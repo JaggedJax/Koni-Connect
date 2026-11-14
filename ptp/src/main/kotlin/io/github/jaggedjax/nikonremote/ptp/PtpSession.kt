@@ -30,7 +30,10 @@ open class PtpSession(private val transport: PtpTransport, private val sessionId
         sink: DataSink? = null,
     ): PtpResult {
         val res = transactRaw(op, dataOut, sink)
-        if (res.responseCode != ResponseCode.OK) throw PtpResponseException(res.responseCode, op.code)
+        if (res.responseCode != ResponseCode.OK) {
+            logger?.invoke("PTP op 0x%04X failed, response 0x%04X".format(op.code, res.responseCode))
+            throw PtpResponseException(res.responseCode, op.code)
+        }
         return res
     }
 
@@ -95,6 +98,12 @@ open class PtpSession(private val transport: PtpTransport, private val sessionId
     }
 
     override fun close() = transport.close()
+
+    companion object {
+        /** Receives a one-line description of each failed operation; set by the app to feed its log. */
+        @Volatile
+        var logger: ((String) -> Unit)? = null
+    }
 
     private fun requireData(res: PtpResult, op: Int): ByteArray =
         res.data ?: throw PtpException("Operation 0x%04X returned no data".format(op))

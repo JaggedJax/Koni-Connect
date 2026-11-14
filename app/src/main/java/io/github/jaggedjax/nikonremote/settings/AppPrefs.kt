@@ -28,6 +28,9 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_CONNECT, false)
         set(v) = prefs.edit().putBoolean(KEY_AUTO_CONNECT, v).apply()
 
+    /** False until the user (or the first saved camera) has chosen a value. */
+    val autoConnectIsSet: Boolean get() = prefs.contains(KEY_AUTO_CONNECT)
+
     var autoReconnect: Boolean
         get() = prefs.getBoolean(KEY_AUTO_RECONNECT, true)
         set(v) = prefs.edit().putBoolean(KEY_AUTO_RECONNECT, v).apply()

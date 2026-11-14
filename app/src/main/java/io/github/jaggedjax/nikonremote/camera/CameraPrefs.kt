@@ -2,6 +2,20 @@ package io.github.jaggedjax.nikonremote.camera
 
 import android.content.Context
 import io.github.jaggedjax.nikonremote.ptp.PtpIpClient
+import org.json.JSONObject
+
+/** A camera that connected successfully before; [ssid]/[bssid] may be blank if Android hid them. */
+data class SavedCamera(
+    val serial: String,
+    val model: String,
+    val ssid: String,
+    val bssid: String?,
+    val passphrase: String,
+    val transport: String,
+    val lastConnected: Long,
+) {
+    val target get() = WifiTarget(ssid, bssid, passphrase)
+}
 
 class CameraPrefs(context: Context) {
     private val prefs = context.getSharedPreferences("camera", Context.MODE_PRIVATE)
@@ -17,13 +31,36 @@ class CameraPrefs(context: Context) {
             return fresh
         }
 
-    var ssid: String
-        get() = prefs.getString(KEY_SSID, "") ?: ""
-        set(v) = prefs.edit().putString(KEY_SSID, v).apply()
+    var saved: SavedCamera?
+        get() = prefs.getString(KEY_SAVED, null)?.let { json ->
+            runCatching {
+                val o = JSONObject(json)
+                SavedCamera(
+                    o.getString("serial"), o.getString("model"), o.optString("ssid"),
+                    o.optString("bssid").ifBlank { null }, o.optString("passphrase"),
+                    o.optString("transport"), o.optLong("last"),
+                )
+            }.getOrNull()
+        }
+        set(v) {
+            val json = v?.let {
+                JSONObject()
+                    .put("serial", it.serial).put("model", it.model).put("ssid", it.ssid)
+                    .put("bssid", it.bssid ?: "").put("passphrase", it.passphrase)
+                    .put("transport", it.transport).put("last", it.lastConnected)
+                    .toString()
+            }
+            prefs.edit().putString(KEY_SAVED, json).apply()
+        }
 
-    var passphrase: String
-        get() = prefs.getString(KEY_PASS, "") ?: ""
-        set(v) = prefs.edit().putString(KEY_PASS, v).apply()
+    /** SSID/passphrase saved by earlier versions; used until the first successful connect creates a [SavedCamera]. */
+    val legacyTarget: WifiTarget?
+        get() = prefs.getString("ssid", "")?.takeIf { it.isNotBlank() }?.let { WifiTarget(it, null, prefs.getString("passphrase", "") ?: "") }
+
+    fun clearLegacy() = prefs.edit().remove("ssid").remove("passphrase").apply()
+
+    /** Where to connect next: the saved camera, else the pre-upgrade values, else the Nikon_WU2_ pattern. */
+    val wifiTarget: WifiTarget get() = saved?.target ?: legacyTarget ?: WifiTarget()
 
     /** How the last connection was made: "usb", or a [JoinMode] name. Empty if never connected. */
     var lastMethod: String
@@ -33,7 +70,6 @@ class CameraPrefs(context: Context) {
     private companion object {
         const val KEY_METHOD = "last_method"
         const val KEY_GUID = "guid"
-        const val KEY_SSID = "ssid"
-        const val KEY_PASS = "passphrase"
+        const val KEY_SAVED = "saved_camera"
     }
 }

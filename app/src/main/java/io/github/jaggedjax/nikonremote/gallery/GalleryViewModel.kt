@@ -6,6 +6,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.jaggedjax.nikonremote.NikonRemoteApplication
 import io.github.jaggedjax.nikonremote.R
+import androidx.annotation.StringRes
+import io.github.jaggedjax.nikonremote.camera.errorMessage
 import io.github.jaggedjax.nikonremote.settings.AppLog
 import io.github.jaggedjax.nikonremote.ptp.DevicePropCode
 import io.github.jaggedjax.nikonremote.ptp.CardBrowser
@@ -30,7 +32,7 @@ data class GalleryState(
     val loading: Boolean = false,
     val loaded: Int = 0,
     val total: Int = 0,
-    val error: String? = null,
+    @StringRes val error: Int? = null,
 )
 
 data class CameraStatus(val battery: Int? = null, val freeBytes: Long? = null, val freeImages: Long? = null) {
@@ -152,7 +154,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 AppLog.add("Card listing failed: $e")
-                _state.update { it.copy(loading = false, error = e.message ?: e.javaClass.simpleName) }
+                _state.update { it.copy(loading = false, error = errorMessage(e)) }
             }
         }
     }

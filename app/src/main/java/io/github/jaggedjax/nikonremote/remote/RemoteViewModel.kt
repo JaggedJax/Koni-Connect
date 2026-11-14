@@ -3,6 +3,9 @@ package io.github.jaggedjax.nikonremote.remote
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.annotation.StringRes
+import io.github.jaggedjax.nikonremote.camera.errorMessage
+import io.github.jaggedjax.nikonremote.settings.AppLog
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.jaggedjax.nikonremote.NikonRemoteApplication
@@ -29,7 +32,7 @@ data class RemoteState(
     val props: Map<Int, DevicePropDesc> = emptyMap(),
     val battery: Int? = null,
     val busy: Boolean = false,
-    val message: String? = null,
+    @StringRes val message: Int? = null,
     val focusFailed: Boolean = false,
     val lastShot: Bitmap? = null,
     val liveOn: Boolean = false,
@@ -161,9 +164,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    AppLog.add("Live view frame failed: $e")
                     if (++failures >= 5) {
                         liveJob = null
-                        _state.update { it.copy(liveOn = false, frame = null, message = e.message ?: e.javaClass.simpleName) }
+                        _state.update { it.copy(liveOn = false, frame = null, message = errorMessage(e)) }
                         runCatching { camera.endLiveView() }
                         break
                     }
@@ -244,7 +248,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(message = e.message ?: e.javaClass.simpleName) }
+                AppLog.add("Remote action failed: $e")
+                _state.update { it.copy(message = errorMessage(e)) }
             } finally {
                 _state.update { it.copy(busy = false) }
             }
