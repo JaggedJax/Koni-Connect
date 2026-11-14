@@ -29,6 +29,7 @@ away from home); later phases add remote control, USB, and polish.
 10. [Polish and settings](#phase-10--polish-and-settings)
 11. [Testing strategy](#phase-11--testing-strategy)
 12. [Publishing on F-Droid](#phase-12--publishing-on-f-droid)
+13. [UX review: easy connection, no dropouts, reliable sync](#phase-13--ux-review-easy-connection-no-dropouts-reliable-sync)
 - [Appendix A: protocol reference](#appendix-a--protocol-reference)
 - [Appendix B: useful references](#appendix-b--useful-references)
 
@@ -511,6 +512,327 @@ avoid build timestamps or git hashes in `BuildConfig`.
 
 **12.5 Faster alternative while waiting.** Publish signed APKs on GitHub Releases. Users can
 install them through **Obtainium** right away.
+
+---
+
+## Phase 13 — UX review: easy connection, no dropouts, reliable sync
+
+Results of a UX and reliability review of the app as it stands after Phase 10. Goal: a user
+turns the camera on, opens the app, taps once, and photos arrive on the phone without the
+connection falling over. Everything here is still **to be implemented**.
+
+The review was done by reading the code, not on a camera. Where a cause is certain from the
+code it is stated plainly; where it depends on camera or Android behaviour it is marked
+**(verify)**. Priorities: **P0** = broken or blocks the core workflow, **P1** = frequent
+annoyance, **P2** = nice to have. Suggested order: 13.1, then the P0 steps of sections D, C and B
+(sync, staying connected, connecting), then P1, then P2.
+
+### Found problems at a glance
+
+| # | Problem | Where | Step |
+|---|---|---|---|
+| 1 | Preview "Download" gives no progress and hides every error; looks dead | `GalleryScreen.PreviewPager` | 13.13 |
+| 2 | Download/Share text is forced white, so a disabled button looks enabled | `PreviewPager` | 13.13 |
+| 3 | Any drop clears the whole download queue; nothing resumes after reconnect | `DownloadQueue.cancelAll` | 13.11 |
+| 4 | A single `DEVICE_BUSY` or failed `GetObjectInfo` aborts the whole card listing; failed downloads are never retried | `GalleryViewModel.load`, `DownloadQueue.process` | 13.9, 13.11 |
+| 5 | No wake lock during transfers: with the screen off the CPU sleeps, the socket times out, the session dies | `DownloadService` | 13.7 |
+| 6 | No service while connected but idle: backgrounding the app freezes the process and kills the session | manifest, `DownloadService` | 13.7 |
+| 7 | Auto-reconnect lives in a composable, so it only runs while the UI is on screen; it gives up after 3 tries and re-shows the system Wi-Fi picker each time | `NikonRemoteApp` | 13.3, 13.6 |
+| 8 | A PTP-level error also drops the camera Wi-Fi and rejoins from scratch | `CameraConnectionManager.teardown` | 13.6 |
+| 9 | On disconnect the gallery is replaced by the connect form; scroll position, selection, filter and preview are lost | `NikonRemoteApp` | 13.8 |
+| 10 | SSID must be typed (or left blank, which is not obvious); three connect buttons and two fields on one screen | `NikonRemoteApp` | 13.2, 13.5 |
+| 11 | Any home network on `192.168.1.x` is taken for the camera when the SSID is unreadable | `CameraNetwork.isCamera` | 13.4 |
+| 12 | Rotating the phone closes the preview, Remote and Settings (state is `remember`, not saveable) | `NikonRemoteApp`, `GalleryScreen` | 13.14 |
+| 13 | Previews decode at full size (a 24 MP embedded JPEG is ~96 MB as a bitmap): OOM or "bitmap too large" | `GalleryScreen.PreviewPage` | 13.14 |
+| 14 | Preview spins forever when loading fails (null means both "loading" and "failed") | `PreviewPage`, `GalleryViewModel.preview` | 13.14 |
+| 15 | Cached (stale) cells look identical to live ones but ignore taps while the card is re-read | `GalleryScreen.Cell` | 13.15 |
+| 16 | A cell whose thumbnail load returned null stays blank until scrolled away and back (`produceState` keyed only on `item.key`) | `GalleryScreen.Cell` | 13.15 |
+| 17 | Downloads cannot be cancelled; the only way out is Disconnect | `DownloadQueue`, gallery | 13.12, 13.16 |
+| 18 | Preview "Download" deletes the photo from the card when delete-after-download is on (it is queued with `fromQueue = true`, against the intent in `DownloadQueue.Task`) | `GalleryViewModel.download` | 13.13 |
+| 19 | `WRITE_EXTERNAL_STORAGE` is declared but never requested, so every download fails on Android 8/9 | `MediaSaver.openLegacy` | 13.11 |
+| 20 | One 60 s read timeout for every operation: a vanished camera freezes the UI for a minute | `PtpIpTransport` | 13.10 |
+| 21 | An unknown packet type on either socket kills the connection | `PtpIpPacket.decode` | 13.10 |
+| 22 | Log is in memory only (300 lines) and is lost with the process, exactly when it is needed | `AppLog` | 13.1 |
+
+### A. Diagnostics first
+
+**13.1 Persistent log and readable errors (P0).** Do this first so every later fix can be
+confirmed on the camera.
+- `AppLog`: also append to `filesDir/log/app.log` (rotate at ~256 KB, keep one old file). Log
+  every `ConnectionState` change, every `NetworkCallback` call (`onAvailable`, `onLost`,
+  `onUnavailable`), every reconnect attempt, every failed operation with op code and response
+  code, and each download start / finish / failure with byte counts.
+- Install a default uncaught-exception handler that writes the stack trace to the log before
+  the process dies.
+- Settings → Support: add **Share log** (`ACTION_SEND`, text) next to Copy.
+- Add one `errorMessage(Throwable): Int` mapping exceptions to string resources and use it
+  everywhere a raw `e.message` is shown today (connect screen, gallery, remote). Minimum set:
+  camera not reachable (`ConnectException`, `SocketTimeoutException`), camera refused the
+  connection (`PtpInitException`), camera busy (`0x2019`), Wi-Fi lost, USB unplugged, phone
+  storage full, permission denied. Keep the raw text in the log only.
+
+### B. Connecting
+
+**13.2 Pick the camera from a list (P0).** Replace the SSID text field with a list. Two
+sources, used together:
+- **System picker (no permission, default).** `WifiNetworkSpecifier` with the
+  `Nikon_WU2_` prefix pattern already makes Android show a list of matching networks. Make
+  this the single primary button, **Find my camera**, with no SSID field in front of it.
+  A match-all pattern is rejected by Android, so this only finds default-named cameras.
+- **In-app list (opt-in).** A "Nearby cameras" list on the connect screen from
+  `WifiManager.getScanResults()`, filtered to `Nikon_WU2_*` plus any saved SSID, with a
+  "Show all networks" toggle for cameras whose SSID was renamed. Show signal strength and a
+  lock icon; tapping a secured network asks for the passphrase in a dialog, once. Listen for
+  `SCAN_RESULTS_AVAILABLE_ACTION` and call `startScan()` at most once per screen visit
+  (Android throttles it to 4 per 2 minutes). Scan results need `ACCESS_FINE_LOCATION` and
+  location switched on, also on Android 13+ **(verify)**; this relaxes 4.4, so ask only when
+  the user taps "Show nearby cameras", explain why in one sentence, and fall back to the system
+  picker on denial. Nothing leaves the device, so this stays F-Droid clean.
+- Tapping a list entry builds an exact `setSsid` + `setBssid` specifier. This matters for
+  13.3.
+- Typing an SSID moves to an **Advanced** expander, together with "I already joined in Wi-Fi
+  settings".
+
+**13.3 Saved cameras and silent reconnect (P0).** Android remembers the user's approval per
+access point, but only for an exact request; a pattern request shows the picker every time.
+That is why reconnects prompt today.
+- After the first successful connection store a `SavedCamera` (serial, model, SSID, BSSID,
+  passphrase, last transport) in `CameraPrefs` (replace the single `ssid`/`passphrase` pair).
+  Get SSID/BSSID from the scan entry, or from `WifiInfo` via a callback created with
+  `FLAG_INCLUDE_LOCATION_INFO` (redacted without location permission **(verify)**); if neither
+  is available keep using the pattern and accept the picker.
+- Every later connect to that camera uses `setSsid(ssid)` + `setBssid(bssid)`, which Android
+  connects without a dialog (literal SSID alone is enough on Android 12+ **(verify)**).
+- `reconnectMayPrompt` becomes false for a saved camera with a known SSID, which removes the
+  3-attempt limit for the common case.
+- Turn **Connect automatically on launch** on by default once a camera has been saved.
+- Exclude the `camera` preferences from backup (`dataExtractionRules` / `fullBackupContent`):
+  the passphrase is stored in plain text and `allowBackup` is true.
+
+**13.4 Do not mistake another network for the camera (P1).** `CameraNetwork.isCamera` accepts
+any Wi-Fi on `192.168.1.x` when the SSID is redacted, which is the most common home subnet.
+Before reporting the network as the camera, open a TCP connection to `192.168.1.1:15740`
+through `network.socketFactory` with a 1.5 s timeout. On failure say "This phone is on a
+Wi-Fi network that is not the camera" with an **Open Wi-Fi settings** button
+(`Settings.Panel.ACTION_WIFI` on API 29+, `Settings.ACTION_WIFI_SETTINGS` below). Never
+auto-retry against a network that failed this probe.
+
+**13.5 Connect screen layout (P0).** One decision per screen:
+- Top: saved camera card ("D5300 · last connected yesterday") with one **Connect** button. With
+  auto-connect on, the app goes straight to "Connecting…" on launch.
+- Below: **Find my camera** (13.2) and the nearby list.
+- USB needs no button: plugging the cable in already connects. Show "USB camera detected"
+  only when one is attached.
+- **Advanced** (collapsed): custom SSID, passphrase, already-joined flow.
+- While busy show a progress indicator, the step name ("Joining Wi-Fi", "Talking to camera")
+  and a button labelled **Cancel**, not "Disconnect".
+- Manual flow: instead of failing after 10 s, keep the callback registered, show "Waiting for
+  the camera's Wi-Fi…" with the Open Wi-Fi settings button, and connect as soon as the network
+  appears. Mention the system "no internet, stay connected?" prompt in the hint text.
+- First run: a three-line illustrated help (camera menu path, Wi-Fi LED blinking) that
+  collapses to a "Camera setup help" link once a camera is saved.
+- The permission callback currently connects whether or not the permission was granted; on
+  denial show why it is needed and offer the manual flow instead.
+
+### C. Staying connected
+
+**13.6 Reconnect in the manager, in two levels (P0).** Move the retry loop out of
+`NikonRemoteApp` into `CameraConnectionManager` and add
+`ConnectionState.Reconnecting(model, serial, attempt)`.
+- **Session level.** If the transport fails but the Wi-Fi `Network` is still up (no `onLost`),
+  keep the network request and redo only the PTP/IP handshake on the same network: immediately,
+  then after 1, 2, 4, 8 s. Today `teardown()` releases the network too, which forces a full
+  rejoin for what is often a one-off protocol error.
+- **Network level.** On `onLost`, re-issue the exact request from 13.3 and wait; back off 2 s →
+  30 s. Keep trying while the app is foregrounded or work is pending (non-empty download queue,
+  Remote screen open); otherwise stop after ~2 minutes and go to `Disconnected`. Whether the
+  platform re-satisfies a specifier request by itself after `onLost` is **(verify)**.
+- The first connect gets the same treatment: retry the handshake 3 times before reporting
+  failure, and on `PtpInitException` (camera still holds the previous session) retry for up to
+  10 s with "Camera is finishing the previous connection…".
+- A user-initiated Disconnect goes to `Idle` and never triggers a retry.
+
+**13.7 Keep the process and the radio awake (P0).** Replace `DownloadService` with one
+`CameraService` that runs for as long as the app is connected.
+- Foreground service type `connectedDevice` (`FOREGROUND_SERVICE_CONNECTED_DEVICE`; the
+  already-declared `CHANGE_NETWORK_STATE` satisfies its prerequisite). `dataSync` is capped at
+  6 hours per day on Android 15+ and `startForeground` throws once the cap is hit, which would
+  crash `onStartCommand` as written.
+- Hold a `PARTIAL_WAKE_LOCK` (add the `WAKE_LOCK` permission) while a download, listing or
+  intervalometer is running, released in `finally`. A foreground service alone does not stop
+  the CPU sleeping with the screen off. Also hold a `WifiLock`
+  (`WIFI_MODE_FULL_LOW_LATENCY`), best effort **(verify)**.
+- Notification: "Connected to D5300" → "Downloading 12 of 40" with **Disconnect** and
+  **Cancel downloads** actions.
+- When the app is in the background with no work pending, close the session cleanly
+  (`CloseSession`) after a grace period (setting, default 5 minutes) instead of letting the
+  process be frozen with open sockets. With 13.3 the reconnect on return is silent.
+- `onTaskRemoved`: close the session so the camera does not refuse the next connection.
+
+**13.8 Keep the gallery on screen when the link drops (P0).** `NikonRemoteApp` swaps the
+gallery for the connect form on every non-`Connected` state.
+- Show the gallery for `Reconnecting` and for `Disconnected` when a catalog exists for the last
+  camera, with a banner: "Reconnecting to D5300…" or "Camera disconnected · **Reconnect**".
+  The cached catalog and thumbnails already support offline browsing.
+- Disable camera-only actions (download, remote) while offline instead of hiding the screen.
+- Keep the Remote screen open through `Reconnecting`, with controls disabled.
+
+**13.9 Busy is not an error (P0).** Nikon bodies answer `DEVICE_BUSY (0x2019)` while writing to
+the card, focusing or shooting. Today that throws straight through.
+- In `PtpSession`, add a retrying path for idempotent reads (`GetObjectInfo`, `GetThumb`,
+  `GetPartialObject`, `GetStorageIDs`, `GetStorageInfo`, `GetObjectHandles`,
+  `GetDevicePropDesc`, Nikon `GetLargeThumb`): on `DEVICE_BUSY` wait 100 ms → 1 s and retry for
+  up to 10 s. Never auto-retry capture, delete or set-property.
+- Card listing: a failed handle is logged and skipped, not fatal. Write the catalog in pages as
+  the listing progresses rather than only at the end, so an interrupted listing still leaves a
+  cache.
+
+**13.10 Timeouts and tolerance in the transport (P1).**
+- Per-operation read timeout instead of the single 60 s `soTimeout`: 8 s for keep-alive and
+  metadata, 20 s without progress for data transfer, 60 s only for capture/AF. Set
+  `socket.keepAlive = true` on the event socket.
+- `PtpIpPacket.decode`: skip unknown packet types (the length prefix keeps the stream in
+  sync) instead of throwing, which currently fails the transport.
+- `PtpIpPacket.read` materialises each Data packet (up to 64 MB) before the sink sees it. Read
+  Data payloads in ≤64 KB slices straight into the `DataSink` so progress is smooth and memory
+  stays flat. `OutOfMemoryError` is not an `Exception`, so today it would bypass every handler
+  and crash the app.
+- When `targetSdk` moves to 37, Android's local-network protection needs a runtime permission
+  (`ACCESS_LOCAL_NETWORK`) before sockets to `192.168.1.1` work **(verify)**; fold the request
+  into 13.5.
+
+### D. Sync, downloads and gallery
+
+**13.11 Persistent, resumable queue with retries (P0).** `cancelAll()` throws the queue away on
+every disconnect, and a failed file is counted and forgotten.
+- Store the queue in `CatalogDb` (v3): table `queue(serial, item_key, state, attempts,
+  last_error, from_bulk)` with states `PENDING / FAILED / DONE`.
+- On disconnect pause, do not clear. After reconnect and re-listing, map `item_key` to the new
+  handle and continue; the `.part` file already resumes from the right offset.
+- Retry each file up to 3 times (delays 1 s, 5 s, 15 s), and do not count a failure caused by a
+  dropped connection against the file.
+- After 3 failures mark `FAILED`, keep it visible (13.12) and re-queueable.
+- Optional speed-up: remember handle → key for the session and reuse it after a session-level
+  reconnect when the storage's object count and free space are unchanged, verifying filename
+  and size with one `GetObjectInfo` before the first use **(verify handles are stable)**.
+- Storage: request `WRITE_EXTERNAL_STORAGE` at runtime on API ≤ 28 before the first download;
+  check free space (file size × 2, since the `.part` is copied into MediaStore) before each
+  file and stop the queue with a clear "Phone storage is full" rather than failing every file.
+- Delete-after-download: compare the saved MediaStore entry's size with the camera's before
+  deleting.
+
+**13.12 Sync UI: progress, cancel, retry (P0).**
+- Replace the thin progress line with a bottom bar that is visible on every connected screen:
+  file name, "12 of 40", bytes, **Cancel**. Tapping it opens a queue sheet listing pending,
+  active and failed files with per-file error and **Retry failed (n)** / **Clear**.
+- Cancel must work mid-file: see 13.16 for chunked transfers; until then cancel takes effect
+  at the next file boundary.
+- "Download new" shows what it will do: "Download 37 new (412 MB)". When nothing is new, say
+  "Everything is already on this phone".
+- Completion notification gets an **Open** action that views the newest file.
+- Disconnect with an active queue asks for confirmation ("12 downloads will pause").
+
+**13.13 Preview Download button (P0).** The code path does enqueue the file, but from the
+user's side the button does nothing: the progress bar and `dl.error` are only drawn in the
+grid, which is not composed while the preview is open, and the session is held for the whole
+`GetObject` (10–30 s for a NEF over Wi-Fi), during which neighbouring pages only show a
+spinner. Confirm the actual failure on the camera with the log from 13.1, then:
+- Give the preview its own per-item state: Download → determinate progress ring with cancel →
+  "Saved ✓ · Open"; on failure a red message with **Retry**. Derive it from `DownloadState`
+  and the queue table for `current.key`.
+- Do not override the button text colour; let disabled look disabled, and say why ("Waiting
+  for camera…") when the item is not live.
+- Queue a preview download with `fromQueue = false` so it never triggers delete-after-download,
+  and put it at the front of the queue.
+- Ask for `POST_NOTIFICATIONS` once, with a one-line rationale, not on every tap.
+- Use `WindowInsets.statusBars` for the top row (it is a fixed 32 dp today and sits under
+  tall status bars and cut-outs), and draw a gradient scrim behind the buttons so white text
+  stays readable on bright photos.
+
+**13.14 Preview robustness (P0).**
+- Make `previewIndex`, `filter`, `remote`, `settings` and the selection `rememberSaveable`
+  (store the item key, not the index, so the right photo stays open if the list changes).
+  Rotating the phone to look at a landscape photo currently closes the preview.
+- Decode with `inSampleSize` computed from `inJustDecodeBounds` so the bitmap is no larger than
+  about twice the screen.
+- Represent the preview as `Loading / Ready / Failed`; `Failed` shows "No preview available"
+  and **Retry**, never a spinner.
+- Apply EXIF orientation (already read in `PreviewLoader.readExif`) to the preview, and store
+  it in the catalog so the grid thumbnail can be rotated too **(verify thumbnails are not
+  already rotated)**.
+- Pinch to zoom and double-tap zoom; if the file is already saved, load the full-resolution
+  image from MediaStore when zooming past the preview size.
+- Videos: show the thumbnail with a play badge and "Download to play", and play the saved file
+  with `ACTION_VIEW`.
+
+**13.15 Gallery listing (P1).**
+- Draw stale cells dimmed with a small spinner badge while the card is being re-read, and show
+  a snackbar ("Still reading the card…") on tap instead of ignoring it.
+- Key the thumbnail `produceState` on `(item.key, item.live)` and retry once after a failed
+  fetch.
+- React to `ObjectAdded` / `ObjectRemoved` / `StoreRemoved` events while the gallery is open
+  (one `GetObjectInfo`, insert in place) instead of re-listing the card after every visit to
+  Remote. Add pull-to-refresh for a manual full re-read.
+- If `operationsSupported` contains `GetObjectPropList (0x9805)`, use it to fetch the listing
+  in one transaction **(verify on D5300)**.
+- Hold selection in a set (it is a list scanned per cell today), add **Select all** and
+  tap-on-date-header to select a day.
+
+**13.16 Chunked transfers and priorities (P1).** A `GetObject` holds the session mutex for the
+whole file and cannot be cancelled, so thumbnails, previews and the keep-alive wait behind it.
+- Over Wi-Fi download everything with `GetPartialObject` in 1–2 MB ranges (it is already used
+  above 32 MB and for resume). Measure the throughput cost on the D5300 first **(verify)**;
+  keep single-shot `GetObject` for USB.
+- Put a small priority scheduler in front of `PtpSession`: interactive (preview, capture,
+  property change) → visible thumbnails → download chunks → listing. This is the queue 5.4
+  asked for.
+- Pause the download queue while live view is running.
+
+**13.17 Auto-download (P2).** The out-and-about workflow in one switch: Settings → **Download
+new photos automatically**. On connect, and on each `ObjectAdded` event, enqueue new files that
+match the JPEG/RAW setting. Off by default.
+
+### E. Smaller UX fixes
+
+**13.18 Gallery top bar (P1).** Four text buttons (Download new, Remote, Settings, Disconnect)
+do not fit beside the title on a phone. Keep **Download new** as the one prominent action (an
+extended FAB with the count), **Remote** as an icon button, and move Settings and Disconnect
+into an overflow menu. Use Material icons with content descriptions throughout instead of text
+buttons, including the ✓ badges.
+
+**13.19 Remote screen (P2).**
+- Large round shutter button fixed at the bottom, with haptic feedback; AF as a secondary
+  button. Show a spinner while `busy` instead of only disabling controls.
+- Live view fills the width in portrait and the height in landscape, outside the scrolling
+  column, with the settings below or beside it.
+- Returning to the gallery adds the new shot through the event path (13.15) instead of a full
+  re-list.
+- Messages use `errorMessage()` (13.1); "Couldn't focus" clears on the next successful action.
+
+**13.20 Housekeeping (P2).**
+- Badge and size strings ("JPEG", "RAW", "VIDEO", `"%.1f MB"`) move to `strings.xml` /
+  `Formatter.formatShortFileSize`.
+- README still says the app shows a placeholder screen; update the status section.
+- Optionally group RAW+JPEG pairs into one cell with a "RAW+JPEG" badge.
+
+### Testing additions
+
+Extend the fake camera (11.2) with fault injection: `DEVICE_BUSY` for the next N operations,
+a stall of N seconds, a socket reset mid-transfer, a refused handshake. Add to the manual
+checklist (11.4):
+- Download 50 files, lock the phone, wait: all arrive.
+- Switch the camera off mid-download and back on: the queue resumes without a tap.
+- Walk out of Wi-Fi range and back: gallery stays on screen, banner clears, no system dialog.
+- Open the app on home Wi-Fi (`192.168.1.x`) with the camera off: clear message, no retry loop.
+- Rotate the phone in the preview, in Remote and in Settings: nothing closes.
+- Preview a NEF and a portrait JPEG: no crash, correct orientation.
+- Tap Download in the preview: progress shows, then "Saved"; with the camera off: error and
+  Retry.
+- Android 8 or 9: the storage permission prompt appears and the file is saved.
+
+**Done when:** a saved camera connects with one tap (or none) and no typing; a 100-file
+download with the screen off completes; switching the camera off and on mid-download resumes by
+itself; and every checklist item above passes on the D5300.
 
 ---
 
