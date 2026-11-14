@@ -53,9 +53,25 @@ class CardBrowser(private val session: PtpSession) {
     suspend fun listHandles(): List<Pair<Long, Long>> {
         val out = ArrayList<Pair<Long, Long>>()
         for (storage in session.getStorageIds()) {
-            for (h in session.getObjectHandles(storage, 0, PARENT_ALL)) out += storage to h
+            // Low 16 bits 0 = slot with no card mounted.
+            if (storage and 0xFFFF == 0L) continue
+            val handles = try {
+                session.getObjectHandles(storage, 0, PARENT_ANY).toList()
+            } catch (e: PtpResponseException) {
+                walk(storage, PARENT_ROOT)
+            }
+            for (h in handles) out += storage to h
         }
         return out.asReversed()
+    }
+
+    /** Depth-first folder walk for cameras that reject a storage-wide listing. */
+    private suspend fun walk(storage: Long, parent: Long): List<Long> {
+        val out = ArrayList<Long>()
+        for (h in session.getObjectHandles(storage, 0, parent)) {
+            if (session.getObjectInfo(h).isFolder) out += walk(storage, h) else out += h
+        }
+        return out
     }
 
     /** Null for folders and file types the app does not show. */
@@ -69,6 +85,7 @@ class CardBrowser(private val session: PtpSession) {
     }
 
     private companion object {
-        const val PARENT_ALL = 0xFFFFFFFFL
+        const val PARENT_ANY = 0L
+        const val PARENT_ROOT = 0xFFFFFFFFL
     }
 }
