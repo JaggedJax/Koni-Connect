@@ -775,9 +775,6 @@ spinner. Confirm the actual failure on the camera with the log from 13.1, then:
   Remote. Add pull-to-refresh for a manual full re-read.
 - If `operationsSupported` contains `GetObjectPropList (0x9805)`, use it to fetch the listing
   in one transaction **(verify on D5300)**.
-- `CardBrowser` passes `parent = 0xFFFFFFFF` named `PARENT_ALL`, while `PtpSession` documents
-  that value as "root only" and `0` as "all". Confirm on the camera that photos in every
-  `1xxD5300` folder are listed, and switch to `0` if not.
 - Hold selection in a set (it is a list scanned per cell today), add **Select all** and
   tap-on-date-header to select a day.
 
