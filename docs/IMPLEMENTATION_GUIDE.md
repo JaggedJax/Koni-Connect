@@ -519,7 +519,9 @@ install them through **Obtainium** right away.
 
 Results of a UX and reliability review of the app as it stands after Phase 10. Goal: a user
 turns the camera on, opens the app, taps once, and photos arrive on the phone without the
-connection falling over. Everything here is still **to be implemented**.
+connection falling over. **Status:** sections A (13.1) and B (13.2–13.5) are implemented; the rest is
+still **to be implemented**. Not yet done within A/B: the illustrated first-run help (plain text
+only), and the `ACCESS_LOCAL_NETWORK` request in 13.10, which waits for `targetSdk` 37.
 
 The review was done by reading the code, not on a camera. Where a cause is certain from the
 code it is stated plainly; where it depends on camera or Android behaviour it is marked

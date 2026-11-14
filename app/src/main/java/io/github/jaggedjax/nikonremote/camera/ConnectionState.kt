@@ -3,9 +3,12 @@ package io.github.jaggedjax.nikonremote.camera
 sealed interface ConnectionState {
     data object Idle : ConnectionState
     data object JoiningWifi : ConnectionState
+
+    /** Manual flow: waiting for the user to join the camera network in system settings. */
+    data object WaitingForWifi : ConnectionState
     data object Connecting : ConnectionState
     data class Connected(val model: String, val serial: String) : ConnectionState
-    data class Disconnected(val reason: String?) : ConnectionState
+    data class Disconnected(val cause: Throwable?) : ConnectionState
 }
 
 enum class JoinMode {

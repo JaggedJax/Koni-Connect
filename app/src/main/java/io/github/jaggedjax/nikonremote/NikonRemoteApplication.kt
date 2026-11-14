@@ -5,6 +5,8 @@ import io.github.jaggedjax.nikonremote.camera.CameraConnectionManager
 import io.github.jaggedjax.nikonremote.download.DownloadPrefs
 import io.github.jaggedjax.nikonremote.download.DownloadQueue
 import io.github.jaggedjax.nikonremote.gallery.CatalogDb
+import io.github.jaggedjax.nikonremote.ptp.PtpSession
+import io.github.jaggedjax.nikonremote.settings.AppLog
 import io.github.jaggedjax.nikonremote.settings.AppPrefs
 
 class NikonRemoteApplication : Application() {
@@ -19,8 +21,10 @@ class NikonRemoteApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        AppLog.init(this)
+        PtpSession.logger = AppLog::add
         appPrefs = AppPrefs(this)
-        connectionManager = CameraConnectionManager(this)
+        connectionManager = CameraConnectionManager(this, appPrefs)
         catalog = CatalogDb(this)
         downloadQueue = DownloadQueue(this, connectionManager, catalog, DownloadPrefs(this))
     }

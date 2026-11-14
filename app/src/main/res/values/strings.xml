@@ -1,10 +1,5 @@
 <resources>
     <string name="app_name">Nikon Remote</string>
-    <string name="connect_instructions">On the camera: Setup menu → Wi-Fi → Network connection → Enable. Then join the camera from this app, or join it yourself in system Wi-Fi settings.</string>
-    <string name="ssid_label">Camera SSID (blank = any Nikon_WU2_…)</string>
-    <string name="passphrase_label">Passphrase (if set on camera)</string>
-    <string name="join_and_connect">Join camera Wi-Fi &amp; connect</string>
-    <string name="connect_joined">Connect (already on camera Wi-Fi)</string>
     <string name="connect_usb">Connect via USB cable</string>
     <string name="no_usb_camera">No USB camera found. Plug the camera in with an OTG cable and turn it on.</string>
     <string name="disconnect">Disconnect</string>
@@ -65,7 +60,8 @@
     <string name="auto_connect">Connect automatically on launch</string>
     <string name="auto_reconnect">Reconnect when the camera wakes</string>
     <string name="section_support">Support</string>
-    <string name="copy_log">Copy log to clipboard</string>
+    <string name="copy_log">Copy log</string>
+    <string name="share_log">Share log</string>
     <string name="log_copied">Log copied</string>
     <string name="status_battery">Battery %1$d%%</string>
     <string name="status_card">Card: %1$s free</string>
@@ -74,4 +70,42 @@
     <string name="a11y_select">Select</string>
     <string name="a11y_selected">Selected</string>
     <string name="a11y_downloaded">Downloaded</string>
+    <string name="err_camera_unreachable">Can\'t reach the camera. Check that it is on and its Wi-Fi is enabled.</string>
+    <string name="err_camera_refused">The camera refused the connection. Wait a few seconds or restart its Wi-Fi.</string>
+    <string name="err_camera_busy">The camera is busy. Try again in a moment.</string>
+    <string name="err_wifi_lost">The camera\'s Wi-Fi connection was lost.</string>
+    <string name="err_wifi_join">Couldn\'t join the camera\'s Wi-Fi.</string>
+    <string name="err_wifi_not_found">The camera\'s Wi-Fi was not found.</string>
+    <string name="err_not_camera_network">This phone is on a Wi-Fi network that is not the camera.</string>
+    <string name="err_usb_unplugged">The USB camera was unplugged.</string>
+    <string name="err_storage_full">Phone storage is full.</string>
+    <string name="err_permission">Permission denied.</string>
+    <string name="err_camera_disconnected">The camera disconnected.</string>
+    <string name="err_generic">Something went wrong. See the log under Settings for details.</string>
+    <string name="ssid_label">Network name (SSID)</string>
+    <string name="passphrase_label">Passphrase (if set on camera)</string>
+    <string name="join_and_connect">Join this network</string>
+    <string name="connect_joined">I already joined in Wi-Fi settings</string>
+    <string name="state_waiting">Waiting for the camera\'s Wi-Fi…</string>
+    <string name="wait_hint">Join the camera\'s network in Wi-Fi settings. If Android says the network has no internet, choose to stay connected.</string>
+    <string name="open_wifi_settings">Open Wi-Fi settings</string>
+    <string name="find_camera">Find my camera</string>
+    <string name="connect">Connect</string>
+    <string name="last_connected">Last connected %1$s</string>
+    <string name="usb_detected">USB camera detected</string>
+    <string name="join_denied">Joining from the app needs the \"Nearby devices\" permission. You can join the camera\'s Wi-Fi in system settings instead.</string>
+    <string name="show_nearby">Show nearby cameras</string>
+    <string name="nearby_why">Android requires location permission to list Wi-Fi networks. Nothing leaves your phone.</string>
+    <string name="nearby_denied">Without location permission, use Find my camera instead.</string>
+    <string name="nearby_title">Nearby cameras</string>
+    <string name="location_off">Location is switched off, so Android hides nearby networks. Turn it on to see them.</string>
+    <string name="show_all_networks">Show all networks</string>
+    <string name="nearby_empty">No cameras found. Check that the camera\'s Wi-Fi is on, or show all networks if you renamed it.</string>
+    <string name="advanced">Advanced</string>
+    <string name="advanced_hide">Hide advanced</string>
+    <string name="camera_setup_help">Camera setup help</string>
+    <string name="help_title">Getting started</string>
+    <string name="help_1">1. On the camera: Setup menu → Wi-Fi → Network connection → Enable.</string>
+    <string name="help_2">2. Wait for the Wi-Fi light on the camera to blink.</string>
+    <string name="help_3">3. Tap Find my camera and choose the camera\'s network.</string>
 </resources>

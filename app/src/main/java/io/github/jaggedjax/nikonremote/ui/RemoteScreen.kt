@@ -123,7 +123,7 @@ fun RemoteScreen(onBack: () -> Unit, keepScreenOn: Boolean, vm: RemoteViewModel 
                 Text(stringResource(R.string.focus_failed), color = MaterialTheme.colorScheme.error)
             }
             state.message?.let {
-                Text(it, color = MaterialTheme.colorScheme.error)
+                Text(stringResource(it), color = MaterialTheme.colorScheme.error)
             }
             state.lastShot?.let {
                 Image(

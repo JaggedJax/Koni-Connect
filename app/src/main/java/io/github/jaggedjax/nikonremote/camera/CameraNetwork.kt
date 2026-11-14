@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkProperties
+import android.net.MacAddress
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -11,13 +12,21 @@ import android.net.wifi.WifiInfo
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
 import android.os.PatternMatcher
+import androidx.annotation.RequiresApi
+import io.github.jaggedjax.nikonremote.settings.AppLog
 import java.net.Inet4Address
+import java.net.InetSocketAddress
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 
-class CameraNetworkException(message: String) : Exception(message)
+/** Which access point to join. A blank [ssid] means "any Nikon_WU2_…" (Android shows its picker). */
+data class WifiTarget(val ssid: String = "", val bssid: String? = null, val passphrase: String = "")
+
+/** SSID/BSSID as read from the joined network; null parts were redacted by Android. */
+data class JoinedWifi(val ssid: String?, val bssid: String?)
 
 /**
  * Locates or joins the camera's Wi-Fi [Network]. Only the PTP/IP sockets are bound to it
@@ -27,71 +36,135 @@ class CameraNetwork(context: Context) {
     private val cm = context.getSystemService(ConnectivityManager::class.java)
     private var heldCallback: ConnectivityManager.NetworkCallback? = null
 
-    /** Manual flow: wait for an already-joined Wi-Fi network on the camera subnet. */
-    suspend fun awaitJoined(timeoutMs: Long = 10_000, onLost: () -> Unit): Network {
-        release()
-        val request = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
-        return withTimeoutOrNull(timeoutMs) {
-            suspendCancellableCoroutine { cont ->
-                val cb = object : ConnectivityManager.NetworkCallback() {
-                    private var found: Network? = null
+    @Volatile
+    var joined: JoinedWifi? = null
+        private set
 
-                    override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) {
-                        if (found == null && isCamera(network, lp)) {
-                            found = network
-                            if (cont.isActive) cont.resume(network)
-                        }
-                    }
-
-                    override fun onLost(network: Network) {
-                        if (network == found) onLost()
-                    }
-                }
-                heldCallback = cb
-                cm.registerNetworkCallback(request, cb)
-                cont.invokeOnCancellation { release() }
-            }
-        } ?: run {
-            release()
-            throw CameraNetworkException("Camera Wi-Fi not found. Join the camera's network first.")
-        }
+    private interface Listener {
+        fun onAvailable(network: Network) {}
+        fun onUnavailable() {}
+        fun onLost(network: Network) {}
+        fun onLinkProperties(network: Network, lp: LinkProperties) {}
+        fun onCapabilities(network: Network, caps: NetworkCapabilities) {}
     }
 
-    /** In-app flow (API 29+): system shows a picker; connection lasts until [release]. */
+    private open class Forward(val l: Listener) : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = l.onAvailable(network)
+        override fun onUnavailable() = l.onUnavailable()
+        override fun onLost(network: Network) = l.onLost(network)
+        override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) = l.onLinkProperties(network, lp)
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = l.onCapabilities(network, caps)
+    }
+
+    /** Asks Android not to redact SSID/BSSID (still needs location permission to take effect). */
+    @RequiresApi(Build.VERSION_CODES.S)
+    private class ForwardWithLocation(val l: Listener) : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
+        override fun onAvailable(network: Network) = l.onAvailable(network)
+        override fun onUnavailable() = l.onUnavailable()
+        override fun onLost(network: Network) = l.onLost(network)
+        override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) = l.onLinkProperties(network, lp)
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = l.onCapabilities(network, caps)
+    }
+
+    @SuppressLint("NewApi")
+    private fun callback(l: Listener): ConnectivityManager.NetworkCallback =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) ForwardWithLocation(l) else Forward(l)
+
+    private fun recordInfo(caps: NetworkCapabilities) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val info = caps.transportInfo as? WifiInfo ?: return
+        val ssid = info.ssid?.trim('"')?.takeIf { it.isNotBlank() && it != "<unknown ssid>" }
+        val bssid = info.bssid?.takeIf { it != "02:00:00:00:00:00" }
+        if (ssid != null || bssid != null) joined = JoinedWifi(ssid, bssid)
+    }
+
+    /**
+     * Manual flow: waits, with no time limit, for an already-joined Wi-Fi network on the camera subnet
+     * that answers on the PTP/IP port. Cancel the calling coroutine to stop waiting.
+     */
+    suspend fun awaitJoined(onLost: () -> Unit): Network {
+        release()
+        joined = null
+        val request = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
+        val candidate = suspendCancellableCoroutine { cont ->
+            val cb = callback(object : Listener {
+                private var found: Network? = null
+
+                override fun onLinkProperties(network: Network, lp: LinkProperties) {
+                    if (found == null && isCamera(network, lp)) {
+                        AppLog.add("NetworkCallback: camera-like network $network")
+                        found = network
+                        if (cont.isActive) cont.resume(network)
+                    }
+                }
+
+                override fun onCapabilities(network: Network, caps: NetworkCapabilities) {
+                    if (network == found) recordInfo(caps)
+                }
+
+                override fun onLost(network: Network) {
+                    AppLog.add("NetworkCallback: onLost $network")
+                    if (network == found) onLost()
+                }
+            })
+            heldCallback = cb
+            AppLog.add("Waiting for an already-joined camera network")
+            cm.registerNetworkCallback(request, cb)
+            cont.invokeOnCancellation { release() }
+        }
+        if (!probe(candidate)) {
+            AppLog.add("Probe of 192.168.1.1:$PTP_IP_PORT failed; not the camera")
+            release()
+            throw CameraNetworkException(NetworkFailure.NotCameraNetwork, "No PTP/IP listener on $candidate")
+        }
+        return candidate
+    }
+
+    /** In-app flow (API 29+): system shows a picker (or joins silently for an exact SSID); lasts until [release]. */
     @SuppressLint("NewApi") // guarded by the SDK_INT check below
-    suspend fun join(ssid: String, passphrase: String, timeoutMs: Int = 30_000, onLost: () -> Unit): Network {
+    suspend fun join(target: WifiTarget, timeoutMs: Int = 30_000, onLost: () -> Unit): Network {
         check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) { "In-app join needs Android 10+" }
         release()
+        joined = null
         val spec = WifiNetworkSpecifier.Builder().apply {
-            if (ssid.isBlank()) {
+            if (target.ssid.isBlank()) {
                 setSsidPattern(PatternMatcher(CameraSubnet.SSID_PREFIX, PatternMatcher.PATTERN_PREFIX))
             } else {
-                setSsid(ssid)
+                setSsid(target.ssid)
+                target.bssid?.let { b -> runCatching { MacAddress.fromString(b) }.getOrNull()?.let(::setBssid) }
             }
-            if (passphrase.isNotEmpty()) setWpa2Passphrase(passphrase)
+            if (target.passphrase.isNotEmpty()) setWpa2Passphrase(target.passphrase)
         }.build()
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .setNetworkSpecifier(spec)
             .build()
+        AppLog.add("Requesting network: ssid='${target.ssid}' bssid=${target.bssid} (${if (target.ssid.isBlank()) "pattern" else "exact"})")
         return suspendCancellableCoroutine { cont ->
-            val cb = object : ConnectivityManager.NetworkCallback() {
+            val cb = callback(object : Listener {
                 private var found: Network? = null
 
                 override fun onAvailable(network: Network) {
+                    AppLog.add("NetworkCallback: onAvailable $network")
                     found = network
                     if (cont.isActive) cont.resume(network)
                 }
 
+                override fun onCapabilities(network: Network, caps: NetworkCapabilities) {
+                    if (network == found) recordInfo(caps)
+                }
+
                 override fun onUnavailable() {
-                    if (cont.isActive) cont.resumeWithException(CameraNetworkException("Could not join the camera's Wi-Fi."))
+                    AppLog.add("NetworkCallback: onUnavailable")
+                    if (cont.isActive) cont.resumeWithException(CameraNetworkException(NetworkFailure.JoinFailed, "Could not join the camera's Wi-Fi"))
                 }
 
                 override fun onLost(network: Network) {
+                    AppLog.add("NetworkCallback: onLost $network")
                     if (network == found) onLost()
                 }
-            }
+            })
             heldCallback = cb
             cm.requestNetwork(request, cb, timeoutMs)
             cont.invokeOnCancellation { release() }
@@ -101,6 +174,13 @@ class CameraNetwork(context: Context) {
     fun release() {
         heldCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
         heldCallback = null
+    }
+
+    /** True if something on [network] accepts a TCP connection at the camera's PTP/IP address. */
+    private suspend fun probe(network: Network): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            network.socketFactory.createSocket().use { it.connect(InetSocketAddress(CAMERA_HOST, PTP_IP_PORT), PROBE_TIMEOUT_MS) }
+        }.isSuccess
     }
 
     private fun isCamera(network: Network, lp: LinkProperties): Boolean {
@@ -114,5 +194,11 @@ class CameraNetwork(context: Context) {
             if (ssid != null && ssid != "<unknown ssid>" && !ssid.startsWith(CameraSubnet.SSID_PREFIX)) return false
         }
         return true
+    }
+
+    private companion object {
+        const val CAMERA_HOST = "192.168.1.1"
+        const val PTP_IP_PORT = 15740
+        const val PROBE_TIMEOUT_MS = 1_500
     }
 }

@@ -8,6 +8,7 @@ import android.hardware.usb.UsbManager
 import android.os.Build
 import io.github.jaggedjax.nikonremote.ptp.PtpIpClient
 import io.github.jaggedjax.nikonremote.settings.AppLog
+import io.github.jaggedjax.nikonremote.settings.AppPrefs
 import io.github.jaggedjax.nikonremote.ptp.PtpUsb
 import io.github.jaggedjax.nikonremote.ptp.PtpUsbTransport
 import kotlinx.coroutines.CancellationException
@@ -24,12 +25,13 @@ import kotlinx.coroutines.withContext
 import io.github.jaggedjax.nikonremote.ptp.ConnectionState as PtpState
 
 /** Single owner of the camera session. All camera calls go through [client]. */
-class CameraConnectionManager(private val context: Context) {
+class CameraConnectionManager(private val context: Context, private val appPrefs: AppPrefs) {
     val prefs = CameraPrefs(context)
     private val network = CameraNetwork(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
     private var job: Job? = null
+    private var usbSession = false
 
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
 
@@ -37,28 +39,53 @@ class CameraConnectionManager(private val context: Context) {
     var client: PtpIpClient? = null
         private set
 
-    fun connect(mode: JoinMode, ssid: String = "", passphrase: String = "") {
+    init {
+        scope.launch { _state.collect { AppLog.add("State: $it") } }
+    }
+
+    /** Joins a camera Wi-Fi network and opens a PTP/IP session; [target] is ignored in [JoinMode.Manual]. */
+    fun connect(mode: JoinMode, target: WifiTarget = WifiTarget()) {
         if (job?.isActive == true) return
         prefs.lastMethod = mode.name
+        usbSession = false
         AppLog.add("Connecting via Wi-Fi ($mode)")
-        prefs.ssid = ssid
-        prefs.passphrase = passphrase
         job = scope.launch {
-            _state.value = ConnectionState.JoiningWifi
             try {
-                val onLost = { fail("Camera Wi-Fi connection lost") }
+                val onLost = { fail(CameraNetworkException(NetworkFailure.WifiLost, "Camera Wi-Fi connection lost")) }
                 val net = when (mode) {
-                    JoinMode.InApp -> network.join(ssid.trim(), passphrase, onLost = onLost)
-                    JoinMode.Manual -> network.awaitJoined(onLost = onLost)
+                    JoinMode.InApp -> {
+                        _state.value = ConnectionState.JoiningWifi
+                        network.join(target, onLost = onLost)
+                    }
+                    JoinMode.Manual -> {
+                        _state.value = ConnectionState.WaitingForWifi
+                        network.awaitJoined(onLost = onLost)
+                    }
                 }
                 _state.value = ConnectionState.Connecting
-                run(PtpIpClient.connect(prefs.guid, Build.MODEL, socketFactory = net.socketFactory))
+                val c = PtpIpClient.connect(prefs.guid, Build.MODEL, socketFactory = net.socketFactory)
+                saveCamera(c, mode, target)
+                run(c)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                teardown(e.message ?: e.javaClass.simpleName)
+                teardown(e)
             }
         }
+    }
+
+    /** Stores the camera so later connects can target it exactly and skip the system picker. */
+    private fun saveCamera(c: PtpIpClient, mode: JoinMode, target: WifiTarget) {
+        val serial = c.deviceInfo.serialNumber
+        val prev = prefs.saved?.takeIf { it.serial == serial }
+        val info = network.joined
+        val ssid = target.ssid.ifBlank { info?.ssid ?: prev?.ssid.orEmpty() }
+        val bssid = target.bssid ?: info?.bssid ?: prev?.bssid?.takeIf { ssid == prev.ssid }
+        val pass = target.passphrase.ifEmpty { prev?.passphrase.orEmpty() }
+        val firstSave = prefs.saved == null
+        prefs.saved = SavedCamera(serial, c.deviceInfo.model, ssid, bssid, pass, mode.name, System.currentTimeMillis())
+        AppLog.add("Saved camera ${c.deviceInfo.model}: ssid='$ssid' bssid=$bssid")
+        if (firstSave && !appPrefs.autoConnectIsSet) appPrefs.autoConnect = true
     }
 
     /**
@@ -69,38 +96,40 @@ class CameraConnectionManager(private val context: Context) {
         if (job?.isActive == true) return false
         findUsbCamera()?.let { connectUsb(it); return true }
         if (prefs.lastMethod == METHOD_USB) return false
-        connect(reconnectMode(), prefs.ssid, prefs.passphrase)
+        connect(reconnectMode(), prefs.saved?.target ?: WifiTarget())
         return true
     }
 
     /** True if [reconnect] may show a system dialog (USB permission or Wi-Fi join prompt). */
     val reconnectMayPrompt: Boolean
-        get() = findUsbCamera() != null || prefs.lastMethod == METHOD_USB || reconnectMode() == JoinMode.InApp
+        get() = findUsbCamera() != null || prefs.lastMethod == METHOD_USB ||
+            (reconnectMode() == JoinMode.InApp && prefs.saved?.ssid.isNullOrBlank())
 
     private fun reconnectMode(): JoinMode {
         val inApp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
             (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED)
         val preferred = runCatching { JoinMode.valueOf(prefs.lastMethod) }
-            .getOrElse { if (prefs.ssid.isNotBlank()) JoinMode.InApp else JoinMode.Manual }
+            .getOrElse { if (prefs.saved?.ssid.isNullOrBlank()) JoinMode.Manual else JoinMode.InApp }
         return if (preferred == JoinMode.InApp && inApp) JoinMode.InApp else JoinMode.Manual
     }
 
     fun connectUsb(device: UsbDevice) {
         if (job?.isActive == true) return
         prefs.lastMethod = METHOD_USB
+        usbSession = true
         AppLog.add("Connecting via USB")
         job = scope.launch {
             _state.value = ConnectionState.Connecting
             try {
                 val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
-                if (!usb.awaitPermission(context, device)) throw IllegalStateException("USB permission denied")
+                if (!usb.awaitPermission(context, device)) throw SecurityException("USB permission denied")
                 val transport = PtpUsbTransport(withContext(Dispatchers.IO) { AndroidUsbEndpoints.open(usb, device) })
                 transport.startEventLoop()
                 run(PtpIpClient.open(transport))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                teardown(e.message ?: e.javaClass.simpleName)
+                teardown(e)
             }
         }
     }
@@ -110,7 +139,8 @@ class CameraConnectionManager(private val context: Context) {
         AppLog.add("Connected: ${c.deviceInfo.model}")
         _state.value = ConnectionState.Connected(c.deviceInfo.model, c.deviceInfo.serialNumber)
         val end = c.state.first { it !is PtpState.Connected }
-        teardown((end as? PtpState.Failed)?.cause?.message ?: "Disconnected")
+        val cause = (end as? PtpState.Failed)?.cause
+        teardown(if (usbSession && cause is java.io.IOException) UsbUnpluggedException(cause) else cause)
     }
 
     /** First attached USB device that looks like a Nikon/PTP camera. */
@@ -130,17 +160,17 @@ class CameraConnectionManager(private val context: Context) {
         }
     }
 
-    private fun fail(reason: String) {
-        scope.launch { teardown(reason) }
+    private fun fail(cause: Throwable) {
+        scope.launch { teardown(cause) }
     }
 
-    private fun teardown(reason: String?) {
-        AppLog.add("Disconnected: $reason")
+    private fun teardown(cause: Throwable?) {
+        AppLog.add("Disconnected: $cause")
         val c = client
         client = null
         job?.cancel()
         network.release()
-        _state.value = ConnectionState.Disconnected(reason)
+        _state.value = ConnectionState.Disconnected(cause)
         if (c != null) scope.launch { runCatching { c.disconnect() } }
     }
 

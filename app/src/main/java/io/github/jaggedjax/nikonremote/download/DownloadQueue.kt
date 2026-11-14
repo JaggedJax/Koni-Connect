@@ -3,6 +3,9 @@ package io.github.jaggedjax.nikonremote.download
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import androidx.annotation.StringRes
+import io.github.jaggedjax.nikonremote.R
+import io.github.jaggedjax.nikonremote.camera.errorMessage
 import io.github.jaggedjax.nikonremote.settings.AppLog
 import java.io.File
 import java.io.FileOutputStream
@@ -34,7 +37,7 @@ data class DownloadState(
     val completed: Int = 0,
     val failed: Int = 0,
     val deleted: Int = 0,
-    val error: String? = null,
+    @StringRes val error: Int? = null,
 )
 
 /** Sequential download queue; one PTP session means one transfer at a time. */
@@ -63,7 +66,7 @@ class DownloadQueue(
 
     init {
         scope.launch {
-            manager.state.collect { if (it !is ConnectionState.Connected) cancelAll("Camera disconnected") }
+            manager.state.collect { if (it !is ConnectionState.Connected) cancelAll(R.string.err_camera_disconnected) }
         }
     }
 
@@ -114,6 +117,7 @@ class DownloadQueue(
         val item = job.item
         uris[item.key]?.let { job.result?.complete(Uri.parse(it)); return }
         _state.update { it.copy(current = item.filename, done = 0, total = item.size, queued = pending.size) }
+        AppLog.add("Download start: ${item.filename} (${item.size} bytes)")
         try {
             val client = manager.client ?: throw IllegalStateException("Camera disconnected")
             val serial = client.deviceInfo.serialNumber
@@ -144,6 +148,7 @@ class DownloadQueue(
                     throw e
                 }.also { part.delete() }
             }
+            AppLog.add("Download finished: ${item.filename} (${item.size} bytes)")
             withContext(Dispatchers.IO) { db.markDownloaded(serial, item.key, uri.toString()) }
             uris[item.key] = uri.toString()
             _downloaded.update { it + item.key }
@@ -154,8 +159,8 @@ class DownloadQueue(
             job.result?.cancel()
             throw e
         } catch (e: Exception) {
-            AppLog.add("Download failed: ${item.filename}: $e")
-            _state.update { it.copy(failed = it.failed + 1, error = e.message ?: e.javaClass.simpleName) }
+            AppLog.add("Download failed: ${item.filename} (${_state.value.done} of ${item.size} bytes): $e")
+            _state.update { it.copy(failed = it.failed + 1, error = errorMessage(e)) }
             job.result?.completeExceptionally(e)
         }
     }
@@ -176,9 +181,9 @@ class DownloadQueue(
         if (ok) _state.update { it.copy(deleted = it.deleted + 1) }
     }
 
-    private fun cancelAll(reason: String) {
+    private fun cancelAll(@StringRes reason: Int) {
         worker?.cancel()
-        pending.forEach { it.result?.completeExceptionally(IllegalStateException(reason)) }
+        pending.forEach { it.result?.completeExceptionally(IllegalStateException("Camera disconnected")) }
         val n = pending.size
         pending.clear()
         if (n > 0 || _state.value.active) _state.update { it.copy(failed = it.failed + n, error = reason, queued = 0) }
