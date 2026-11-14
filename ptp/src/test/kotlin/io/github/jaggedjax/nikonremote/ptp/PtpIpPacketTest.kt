@@ -49,4 +49,13 @@ class PtpIpPacketTest {
         assertEquals(9, d.transactionId)
         assertContentEquals(payload, d.payload)
     }
+
+    @Test
+    fun unknownTypeIsSkippedAndStreamStaysInSync() {
+        val unknown = byteArrayOf(12, 0, 0, 0, 99, 0, 0, 0, 1, 2, 3, 4)
+        val next = PtpIpPacket.ProbeRequest.encode()
+        val input = ByteArrayInputStream(unknown + next)
+        assertEquals(PtpIpPacket.Unknown(99), PtpIpPacket.read(input))
+        assertEquals(PtpIpPacket.ProbeRequest, PtpIpPacket.read(input))
+    }
 }

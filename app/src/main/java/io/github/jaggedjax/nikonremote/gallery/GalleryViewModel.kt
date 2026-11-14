@@ -14,6 +14,7 @@ import io.github.jaggedjax.nikonremote.ptp.CardBrowser
 import io.github.jaggedjax.nikonremote.ptp.CardItem
 import io.github.jaggedjax.nikonremote.ptp.MediaKind
 import io.github.jaggedjax.nikonremote.ptp.PtpIpClient
+import io.github.jaggedjax.nikonremote.ptp.PtpResponseException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -134,27 +135,44 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         }
         previews = PreviewLoader(c.camera, c.session) { it in c.deviceInfo.operationsSupported }
         job = viewModelScope.launch {
-            queue.attach(serial)
-            val cached = withContext(Dispatchers.IO) { db.load(serial) }
-            _state.value = GalleryState(items = sorted(cached), loading = true)
-            try {
-                val browser = CardBrowser(c.session)
-                val handles = browser.listHandles()
-                _state.update { it.copy(total = handles.size) }
-                val live = LinkedHashMap<String, CardItem>()
-                for ((i, pair) in handles.withIndex()) {
-                    val item = browser.item(pair.first, pair.second)
-                    if (item != null) live[item.key] = item
-                    if (i % PAGE == PAGE - 1 || i == handles.lastIndex) publish(cached, live, i + 1, handles.size)
+            nikon.keepAwake.hold {
+                queue.attach(serial)
+                val cached = withContext(Dispatchers.IO) { db.load(serial) }
+                _state.value = GalleryState(items = sorted(cached), loading = true)
+                try {
+                    val browser = CardBrowser(c.session)
+                    val handles = browser.listHandles()
+                    _state.update { it.copy(total = handles.size) }
+                    val live = LinkedHashMap<String, CardItem>()
+                    val page = ArrayList<CardItem>()
+                    var skipped = 0
+                    for ((i, pair) in handles.withIndex()) {
+                        // A refused object (still busy after retries, bad handle) is skipped; a dead link aborts the listing.
+                        val item = try {
+                            browser.item(pair.first, pair.second)
+                        } catch (e: PtpResponseException) {
+                            skipped++
+                            AppLog.add("Skipping object 0x${pair.second.toString(16)}: $e")
+                            null
+                        }
+                        if (item != null) { live[item.key] = item; page += item }
+                        if (i % PAGE == PAGE - 1 || i == handles.lastIndex) {
+                            publish(cached, live, i + 1, handles.size)
+                            val batch = page.toList()
+                            page.clear()
+                            if (batch.isNotEmpty()) withContext(Dispatchers.IO) { db.merge(serial, batch) }
+                        }
+                    }
+                    val finalList = sorted(live.values)
+                    _state.value = GalleryState(items = finalList, total = handles.size, loaded = handles.size)
+                    // Only prune the cache when every object was read; skipped ones may still be on the card.
+                    if (skipped == 0) withContext(Dispatchers.IO) { db.replace(serial, finalList) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.add("Card listing failed: $e")
+                    _state.update { it.copy(loading = false, error = errorMessage(e)) }
                 }
-                val finalList = sorted(live.values)
-                _state.value = GalleryState(items = finalList, total = handles.size, loaded = handles.size)
-                withContext(Dispatchers.IO) { db.replace(serial, finalList) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                AppLog.add("Card listing failed: $e")
-                _state.update { it.copy(loading = false, error = errorMessage(e)) }
             }
         }
     }

@@ -63,7 +63,8 @@ import io.github.jaggedjax.nikonremote.camera.errorMessage
 fun ConnectScreen(state: ConnectionState, manager: CameraConnectionManager, onSettings: () -> Unit) {
     val context = LocalContext.current
     val saved = remember(state) { manager.prefs.saved }
-    val busy = state is ConnectionState.JoiningWifi || state is ConnectionState.Connecting || state is ConnectionState.WaitingForWifi
+    val busy = state is ConnectionState.JoiningWifi || state is ConnectionState.Connecting || state is ConnectionState.WaitingForWifi ||
+        state is ConnectionState.FinishingPrevious || state is ConnectionState.Reconnecting
     val canJoin = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
     var usbChecks by remember { mutableStateOf(0) }
     val usbCamera = remember(state, usbChecks) { manager.findUsbCamera() }
@@ -310,6 +311,8 @@ private fun stateText(state: ConnectionState): String = when (state) {
     ConnectionState.JoiningWifi -> stringResource(R.string.state_joining)
     ConnectionState.WaitingForWifi -> stringResource(R.string.state_waiting)
     ConnectionState.Connecting -> stringResource(R.string.state_connecting)
+    ConnectionState.FinishingPrevious -> stringResource(R.string.state_finishing_previous)
+    is ConnectionState.Reconnecting -> stringResource(R.string.state_reconnecting, state.model)
     else -> ""
 }
 

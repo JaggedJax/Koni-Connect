@@ -5,8 +5,10 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.net.Network
 import android.os.Build
 import io.github.jaggedjax.nikonremote.ptp.PtpIpClient
+import io.github.jaggedjax.nikonremote.ptp.PtpInitException
 import io.github.jaggedjax.nikonremote.settings.AppLog
 import io.github.jaggedjax.nikonremote.settings.AppPrefs
 import io.github.jaggedjax.nikonremote.ptp.PtpUsb
@@ -19,9 +21,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import io.github.jaggedjax.nikonremote.ptp.ConnectionState as PtpState
 
 /** Single owner of the camera session. All camera calls go through [client]. */
@@ -32,6 +36,19 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
     private var job: Job? = null
     private var usbSession = false
+
+    /** False after the Wi-Fi network was lost; true while the network is up and only the session may have failed. */
+    @Volatile
+    private var netUp = false
+
+    /** Set when the connection was closed for being in the background; the UI reconnects on return. */
+    @Volatile
+    var resumeOnForeground = false
+        private set
+
+    /** Whether something still needs the camera (app on screen, queued downloads). Gives up retrying when false for a while. */
+    @Volatile
+    var needsConnection: () -> Boolean = { true }
 
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
 
@@ -48,29 +65,150 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         if (job?.isActive == true) return
         prefs.lastMethod = mode.name
         usbSession = false
+        resumeOnForeground = false
         AppLog.add("Connecting via Wi-Fi ($mode)")
         job = scope.launch {
             try {
-                val onLost = { fail(CameraNetworkException(NetworkFailure.WifiLost, "Camera Wi-Fi connection lost")) }
-                val net = when (mode) {
-                    JoinMode.InApp -> {
-                        _state.value = ConnectionState.JoiningWifi
-                        network.join(target, onLost = onLost)
-                    }
-                    JoinMode.Manual -> {
-                        _state.value = ConnectionState.WaitingForWifi()
-                        network.awaitJoined(onRejected = { _state.value = ConnectionState.WaitingForWifi(rejectedOther = true) }, onLost = onLost)
-                    }
-                }
+                val net = joinNetwork(mode, target, quiet = false)
                 _state.value = ConnectionState.Connecting
-                val c = PtpIpClient.connect(prefs.guid, Build.MODEL, socketFactory = net.socketFactory)
+                var c = connectWithRetry(net)
                 saveCamera(c, mode, target)
-                run(c)
+                while (true) {
+                    val cause = serve(c)
+                    c = recover(mode, target, c.deviceInfo.model, c.deviceInfo.serialNumber, cause) ?: return@launch
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 teardown(e)
             }
+        }
+    }
+
+    private fun onNetworkLost() {
+        AppLog.add("Camera Wi-Fi lost")
+        netUp = false
+        client?.let { c -> scope.launch(Dispatchers.IO) { runCatching { c.abort() } } }
+    }
+
+    /** Joins (or waits for) the camera network. [quiet] keeps the current state, used while reconnecting. */
+    private suspend fun joinNetwork(mode: JoinMode, target: WifiTarget, quiet: Boolean, timeoutMs: Int = 30_000): Network {
+        val net = when (mode) {
+            JoinMode.InApp -> {
+                if (!quiet) _state.value = ConnectionState.JoiningWifi
+                network.join(target, timeoutMs, onLost = ::onNetworkLost)
+            }
+            JoinMode.Manual -> {
+                if (!quiet) _state.value = ConnectionState.WaitingForWifi()
+                network.awaitJoined(
+                    onRejected = { if (!quiet) _state.value = ConnectionState.WaitingForWifi(rejectedOther = true) },
+                    onLost = ::onNetworkLost,
+                )
+            }
+        }
+        netUp = true
+        return net
+    }
+
+    private suspend fun connectOnce(net: Network): PtpIpClient =
+        PtpIpClient.connect(prefs.guid, Build.MODEL, socketFactory = net.socketFactory)
+
+    /** First connect: three handshake attempts; a camera still holding the previous session gets up to 10 s. */
+    private suspend fun connectWithRetry(net: Network): PtpIpClient {
+        val start = System.currentTimeMillis()
+        var attempt = 0
+        while (true) {
+            try {
+                return connectOnce(net)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                attempt++
+                AppLog.add("Handshake attempt $attempt failed: $e")
+                if (e is PtpInitException) {
+                    if (System.currentTimeMillis() - start >= PREVIOUS_SESSION_WAIT_MS) throw e
+                    _state.value = ConnectionState.FinishingPrevious
+                    delay(1_000)
+                } else {
+                    if (attempt >= FIRST_CONNECT_ATTEMPTS) throw e
+                    delay(1_000L * attempt)
+                }
+            }
+        }
+    }
+
+    /** Publishes [ConnectionState.Connected] and waits until the session ends; returns the cause, if any. */
+    private suspend fun serve(c: PtpIpClient): Throwable? {
+        client = c
+        AppLog.add("Connected: ${c.deviceInfo.model}")
+        _state.value = ConnectionState.Connected(c.deviceInfo.model, c.deviceInfo.serialNumber)
+        val end = c.state.first { it !is PtpState.Connected }
+        val cause = (end as? PtpState.Failed)?.cause
+        AppLog.add("Session ended: ${cause ?: "closed"}")
+        runCatching { withContext(Dispatchers.IO) { c.abort() } }
+        client = null
+        return if (usbSession && cause is java.io.IOException) UsbUnpluggedException(cause) else cause
+    }
+
+    /**
+     * Level 1: network still up, redo only the handshake (now, 1, 2, 4, 8 s).
+     * Level 2: rejoin the network with exponential backoff (2 s up to 30 s) while something needs the
+     * camera, and for ~2 minutes after that. Returns the new client, or null after tearing down.
+     */
+    private suspend fun recover(mode: JoinMode, target: WifiTarget, model: String, serial: String, cause: Throwable?): PtpIpClient? {
+        if (usbSession || !appPrefs.autoReconnect) {
+            teardown(cause)
+            return null
+        }
+        var attempt = 0
+        var net = network.current
+        if (netUp && net != null) {
+            for (wait in SESSION_RETRY_DELAYS_MS) {
+                if (!netUp) break
+                _state.value = ConnectionState.Reconnecting(model, serial, ++attempt)
+                delay(wait)
+                try {
+                    return connectOnce(net).also { AppLog.add("Session-level reconnect succeeded (attempt $attempt)") }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.add("Session reconnect attempt $attempt failed: $e")
+                }
+            }
+        }
+        val mayPrompt = mode == JoinMode.InApp && target.ssid.isBlank()
+        var backoff = NETWORK_BACKOFF_MIN_MS
+        var networkAttempts = 0
+        var lastNeeded = System.currentTimeMillis()
+        while (true) {
+            if (needsConnection()) lastNeeded = System.currentTimeMillis()
+            if (System.currentTimeMillis() - lastNeeded > GIVE_UP_AFTER_MS || (mayPrompt && networkAttempts >= MAX_PROMPTING_ATTEMPTS)) {
+                AppLog.add("Giving up reconnecting")
+                teardown(cause)
+                return null
+            }
+            networkAttempts++
+            _state.value = ConnectionState.Reconnecting(model, serial, ++attempt)
+            AppLog.add("Network-level reconnect attempt $attempt")
+            net = try {
+                withTimeoutOrNull(NETWORK_ATTEMPT_MS) { joinNetwork(mode, target, quiet = true, timeoutMs = NETWORK_ATTEMPT_MS.toInt()) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.add("Rejoin failed: $e")
+                null
+            }
+            if (net != null) {
+                try {
+                    return connectOnce(net).also { AppLog.add("Network-level reconnect succeeded (attempt $attempt)") }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.add("Handshake after rejoin failed: $e")
+                }
+            }
+            delay(backoff)
+            backoff = (backoff * 2).coerceAtMost(NETWORK_BACKOFF_MAX_MS)
         }
     }
 
@@ -118,6 +256,7 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         if (job?.isActive == true) return
         prefs.lastMethod = METHOD_USB
         usbSession = true
+        resumeOnForeground = false
         AppLog.add("Connecting via USB")
         job = scope.launch {
             _state.value = ConnectionState.Connecting
@@ -126,7 +265,8 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
                 if (!usb.awaitPermission(context, device)) throw SecurityException("USB permission denied")
                 val transport = PtpUsbTransport(withContext(Dispatchers.IO) { AndroidUsbEndpoints.open(usb, device) })
                 transport.startEventLoop()
-                run(PtpIpClient.open(transport))
+                val c = PtpIpClient.open(transport)
+                teardown(serve(c))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -135,21 +275,14 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         }
     }
 
-    private suspend fun run(c: PtpIpClient) {
-        client = c
-        AppLog.add("Connected: ${c.deviceInfo.model}")
-        _state.value = ConnectionState.Connected(c.deviceInfo.model, c.deviceInfo.serialNumber)
-        val end = c.state.first { it !is PtpState.Connected }
-        val cause = (end as? PtpState.Failed)?.cause
-        teardown(if (usbSession && cause is java.io.IOException) UsbUnpluggedException(cause) else cause)
-    }
-
     /** First attached USB device that looks like a Nikon/PTP camera. */
     fun findUsbCamera(): UsbDevice? =
         (context.getSystemService(Context.USB_SERVICE) as UsbManager).deviceList.values.filter(AndroidUsbEndpoints::isCamera)
             .let { cams -> cams.firstOrNull { it.vendorId == PtpUsb.NIKON_VENDOR_ID } ?: cams.firstOrNull() }
 
-    fun disconnect() {
+    /** Closes the session on request; goes to Idle and never retries. [forBackground] lets the UI reconnect on return. */
+    fun disconnect(forBackground: Boolean = false) {
+        resumeOnForeground = forBackground
         val c = client
         job?.cancel()
         job = null
@@ -161,8 +294,16 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         }
     }
 
-    private fun fail(cause: Throwable) {
-        scope.launch { teardown(cause) }
+    /** Like [disconnect] but waits (up to ~2 s) for CloseSession, for use when the process may die next. */
+    fun disconnectBlocking() {
+        resumeOnForeground = false
+        val c = client
+        job?.cancel()
+        job = null
+        client = null
+        if (c != null) kotlinx.coroutines.runBlocking(Dispatchers.IO) { runCatching { c.disconnect() } }
+        network.release()
+        _state.value = ConnectionState.Idle
     }
 
     private fun teardown(cause: Throwable?) {
@@ -171,11 +312,20 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         client = null
         job?.cancel()
         network.release()
+        netUp = false
         _state.value = ConnectionState.Disconnected(cause)
         if (c != null) scope.launch { runCatching { c.disconnect() } }
     }
 
     private companion object {
         const val METHOD_USB = "usb"
+        const val FIRST_CONNECT_ATTEMPTS = 3
+        const val PREVIOUS_SESSION_WAIT_MS = 10_000L
+        val SESSION_RETRY_DELAYS_MS = listOf(0L, 1_000L, 2_000L, 4_000L, 8_000L)
+        const val NETWORK_BACKOFF_MIN_MS = 2_000L
+        const val NETWORK_BACKOFF_MAX_MS = 30_000L
+        const val NETWORK_ATTEMPT_MS = 30_000L
+        const val GIVE_UP_AFTER_MS = 2 * 60_000L
+        const val MAX_PROMPTING_ATTEMPTS = 3
     }
 }

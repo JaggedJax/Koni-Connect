@@ -75,6 +75,9 @@ class PtpClient private constructor(
         }
     }
 
+    /** Drops the transport at once, without CloseSession; [state] then reports the failure. */
+    fun abort() = transport.close()
+
     /** CloseSession, then close the event socket, then the command socket. */
     suspend fun disconnect() {
         if (_state.value != ConnectionState.Connected) return

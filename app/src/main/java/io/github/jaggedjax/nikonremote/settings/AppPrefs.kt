@@ -35,7 +35,13 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_RECONNECT, true)
         set(v) = prefs.edit().putBoolean(KEY_AUTO_RECONNECT, v).apply()
 
+    /** Minutes in the background with nothing to do before the session is closed; 0 = never. */
+    var backgroundGraceMinutes: Int
+        get() = prefs.getInt(KEY_GRACE, 5)
+        set(v) = prefs.edit().putInt(KEY_GRACE, v).apply()
+
     private companion object {
+        const val KEY_GRACE = "background_grace_minutes"
         const val KEY_THEME = "theme"
         const val KEY_KEEP_ON = "keep_screen_on_live"
         const val KEY_AUTO_CONNECT = "auto_connect"

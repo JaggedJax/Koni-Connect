@@ -142,6 +142,11 @@ sealed class PtpIpPacket {
         override fun writePayload(w: PtpWriter) = Unit
     }
 
+    /** A packet type this client does not know; the length prefix lets the reader skip it. */
+    data class Unknown(override val type: Int) : PtpIpPacket() {
+        override fun writePayload(w: PtpWriter) = Unit
+    }
+
     companion object {
         fun decode(type: Int, payload: ByteArray): PtpIpPacket {
             val r = PtpReader(payload)
@@ -164,20 +169,25 @@ sealed class PtpIpPacket {
                 PtpIp.Type.CANCEL -> Cancel(r.u32())
                 PtpIp.Type.PROBE_REQUEST -> ProbeRequest
                 PtpIp.Type.PROBE_RESPONSE -> ProbeResponse
-                else -> throw PtpException("Unknown PTP/IP packet type $type")
+                else -> Unknown(type)
             }
         }
 
-        /** Blocking read of one packet. */
-        fun read(input: InputStream): PtpIpPacket {
-            val header = input.readExactly(PtpIp.HEADER_SIZE)
-            val r = PtpReader(header)
+        /** Blocking read of the 8-byte header; validates the length. */
+        fun readHeader(input: InputStream): PtpIpHeader {
+            val r = PtpReader(input.readExactly(PtpIp.HEADER_SIZE))
             val length = r.u32()
             val type = r.u32().toInt()
             if (length < PtpIp.HEADER_SIZE || length > PtpIp.MAX_PACKET_SIZE) {
                 throw PtpException("Bad PTP/IP packet length $length")
             }
-            return decode(type, input.readExactly(length.toInt() - PtpIp.HEADER_SIZE))
+            return PtpIpHeader(length.toInt(), type)
+        }
+
+        /** Blocking read of one packet. */
+        fun read(input: InputStream): PtpIpPacket {
+            val h = readHeader(input)
+            return decode(h.type, input.readExactly(h.length - PtpIp.HEADER_SIZE))
         }
 
         fun write(output: OutputStream, packet: PtpIpPacket) {
@@ -186,6 +196,8 @@ sealed class PtpIpPacket {
         }
     }
 }
+
+class PtpIpHeader(val length: Int, val type: Int)
 
 internal fun InputStream.readExactly(n: Int): ByteArray {
     val buf = ByteArray(n)

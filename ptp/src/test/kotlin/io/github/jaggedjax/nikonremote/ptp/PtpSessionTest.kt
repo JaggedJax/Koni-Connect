@@ -59,6 +59,31 @@ class PtpSessionTest {
         assertEquals(3, n)
     }
 
+    @Test fun idempotentReadRetriesWhileBusy() = runTest {
+        var n = 0
+        val data = PtpWriter().u32(1).u32(10).toByteArray()
+        val t = FakeTransport {
+            if (++n < 4) PtpResult(ResponseCode.DEVICE_BUSY) else PtpResult(ResponseCode.OK, data = data)
+        }
+        assertEquals(listOf(10L), PtpSession(t).getObjectHandles().toList())
+        assertEquals(4, n)
+    }
+
+    @Test fun busyReadGivesUpAfterTenSeconds() = runTest {
+        var n = 0
+        val t = FakeTransport { n++; PtpResult(ResponseCode.DEVICE_BUSY) }
+        val e = assertFailsWith<PtpResponseException> { PtpSession(t).getObjectHandles() }
+        assertEquals(ResponseCode.DEVICE_BUSY, e.code)
+        assert(n in 10..30) { "attempts: $n" }
+    }
+
+    @Test fun deleteIsNeverRetried() = runTest {
+        var n = 0
+        val t = FakeTransport { n++; PtpResult(ResponseCode.DEVICE_BUSY) }
+        assertFailsWith<PtpResponseException> { PtpSession(t).deleteObject(1) }
+        assertEquals(1, n)
+    }
+
     @Test fun checkEventsParses() = runTest {
         val data = PtpWriter().u16(1).u16(EventCode.NIKON_OBJECT_ADDED_IN_SDRAM).u32(0x1234).toByteArray()
         val ev = NikonCamera(PtpSession(FakeTransport { PtpResult(ResponseCode.OK, data = data) })).checkEvents()

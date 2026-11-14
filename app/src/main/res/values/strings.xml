@@ -6,6 +6,8 @@
     <string name="state_idle">Not connected</string>
     <string name="state_joining">Joining camera Wi-Fi…</string>
     <string name="state_connecting">Connecting to camera…</string>
+    <string name="state_finishing_previous">Camera is finishing the previous connection…</string>
+    <string name="state_reconnecting">Reconnecting to %1$s…</string>
     <string name="state_connected">Connected: %1$s (serial %2$s)</string>
     <string name="state_disconnected">Disconnected</string>
     <string name="selected_count">%1$d selected</string>
@@ -39,6 +41,19 @@
     <string name="download_progress">%1$d of %2$d</string>
     <string name="download_done">Downloaded %1$d files</string>
     <string name="download_done_failed">Downloaded %1$d files, %2$d failed</string>
+    <string name="service_channel">Camera connection</string>
+    <string name="service_connected">Connected to %1$s</string>
+    <string name="service_reconnecting">Reconnecting to %1$s…</string>
+    <string name="service_idle_text">Tap to open</string>
+    <string name="service_downloading">Downloading %1$d of %2$d</string>
+    <string name="cancel_downloads">Cancel downloads</string>
+    <string name="background_grace">Disconnect when in background</string>
+    <string name="grace_never">Never</string>
+    <string name="grace_minutes">%1$d min</string>
+    <string name="banner_reconnecting_to">Reconnecting to %1$s…</string>
+    <string name="banner_reconnecting">Reconnecting to the camera… controls are disabled.</string>
+    <string name="banner_disconnected">%1$s disconnected</string>
+    <string name="reconnect">Reconnect</string>
     <string name="remote">Remote</string>
     <string name="gallery">Gallery</string>
     <string name="autofocus">Autofocus</string>
@@ -79,6 +94,7 @@
     <string name="err_usb_unplugged">The USB camera was unplugged.</string>
     <string name="err_storage_full">Phone storage is full.</string>
     <string name="err_permission">Permission denied.</string>
+    <string name="err_download_canceled">Downloads canceled.</string>
     <string name="err_camera_disconnected">The camera disconnected.</string>
     <string name="err_generic">Something went wrong. See the log under Settings for details.</string>
     <string name="ssid_label">Network name (SSID)</string>

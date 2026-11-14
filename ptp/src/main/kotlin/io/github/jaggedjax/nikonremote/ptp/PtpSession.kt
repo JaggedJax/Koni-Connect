@@ -1,6 +1,7 @@
 package io.github.jaggedjax.nikonremote.ptp
 
 import java.io.Closeable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -29,7 +30,18 @@ open class PtpSession(private val transport: PtpTransport, private val sessionId
         dataOut: ByteArray? = null,
         sink: DataSink? = null,
     ): PtpResult {
-        val res = transactRaw(op, dataOut, sink)
+        var res = transactRaw(op, dataOut, sink)
+        if (op.code in IDEMPOTENT_READS) {
+            // Busy while writing to the card, focusing or shooting: back off 100 ms → 1 s for up to 10 s.
+            var wait = BUSY_FIRST_DELAY_MS
+            var waited = 0L
+            while (res.responseCode == ResponseCode.DEVICE_BUSY && waited < BUSY_RETRY_MS) {
+                delay(wait)
+                waited += wait
+                wait = (wait * 2).coerceAtMost(BUSY_MAX_DELAY_MS)
+                res = transactRaw(op, dataOut, sink)
+            }
+        }
         if (res.responseCode != ResponseCode.OK) {
             logger?.invoke("PTP op 0x%04X failed, response 0x%04X".format(op.code, res.responseCode))
             throw PtpResponseException(res.responseCode, op.code)
@@ -100,6 +112,17 @@ open class PtpSession(private val transport: PtpTransport, private val sessionId
     override fun close() = transport.close()
 
     companion object {
+        private const val BUSY_FIRST_DELAY_MS = 100L
+        private const val BUSY_MAX_DELAY_MS = 1_000L
+        private const val BUSY_RETRY_MS = 10_000L
+
+        /** Reads that are safe to repeat on DEVICE_BUSY. Capture, delete and set-property are never retried. */
+        private val IDEMPOTENT_READS = setOf(
+            OpCode.GET_OBJECT_INFO, OpCode.GET_THUMB, OpCode.GET_PARTIAL_OBJECT, OpCode.NIKON_GET_PARTIAL_OBJECT_EX,
+            OpCode.GET_STORAGE_IDS, OpCode.GET_STORAGE_INFO, OpCode.GET_OBJECT_HANDLES,
+            OpCode.GET_DEVICE_PROP_DESC, OpCode.NIKON_GET_LARGE_THUMB,
+        )
+
         /** Receives a one-line description of each failed operation; set by the app to feed its log. */
         @Volatile
         var logger: ((String) -> Unit)? = null

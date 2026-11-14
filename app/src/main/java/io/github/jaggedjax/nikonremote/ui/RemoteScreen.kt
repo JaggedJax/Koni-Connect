@@ -52,7 +52,7 @@ import io.github.jaggedjax.nikonremote.remote.RemoteViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RemoteScreen(onBack: () -> Unit, keepScreenOn: Boolean, vm: RemoteViewModel = viewModel()) {
+fun RemoteScreen(onBack: () -> Unit, keepScreenOn: Boolean, online: Boolean = true, vm: RemoteViewModel = viewModel()) {
     val state by vm.state.collectAsState()
     BackHandler(onBack = onBack)
 
@@ -92,16 +92,16 @@ fun RemoteScreen(onBack: () -> Unit, keepScreenOn: Boolean, vm: RemoteViewModel 
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(onClick = vm::autofocus, enabled = !state.busy, modifier = Modifier.weight(1f)) {
+                OutlinedButton(onClick = vm::autofocus, enabled = online && !state.busy, modifier = Modifier.weight(1f)) {
                     Text(stringResource(R.string.autofocus))
                 }
-                Button(onClick = vm::capture, enabled = !state.busy, modifier = Modifier.weight(1f)) {
+                Button(onClick = vm::capture, enabled = online && !state.busy, modifier = Modifier.weight(1f)) {
                     Text(stringResource(R.string.shoot))
                 }
             }
             OutlinedButton(
                 onClick = { if (state.liveOn) vm.stopLive() else vm.startLive() },
-                enabled = state.liveOn || !state.busy,
+                enabled = online && (state.liveOn || !state.busy),
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(stringResource(if (state.liveOn) R.string.live_view_stop else R.string.live_view_start)) }
             val frame = state.frame
@@ -119,6 +119,9 @@ fun RemoteScreen(onBack: () -> Unit, keepScreenOn: Boolean, vm: RemoteViewModel 
                         },
                 )
             }
+            if (!online) {
+                Text(stringResource(R.string.banner_reconnecting), color = MaterialTheme.colorScheme.error)
+            }
             if (state.focusFailed) {
                 Text(stringResource(R.string.focus_failed), color = MaterialTheme.colorScheme.error)
             }
@@ -134,7 +137,7 @@ fun RemoteScreen(onBack: () -> Unit, keepScreenOn: Boolean, vm: RemoteViewModel 
                 )
             }
             REMOTE_PROPS.mapNotNull { state.props[it] }.forEach { desc ->
-                PropRow(desc, enabled = !state.busy) { vm.setProp(desc.code, it) }
+                PropRow(desc, enabled = online && !state.busy) { vm.setProp(desc.code, it) }
             }
             if (state.props.isEmpty()) Text(stringResource(R.string.no_settings))
         }
