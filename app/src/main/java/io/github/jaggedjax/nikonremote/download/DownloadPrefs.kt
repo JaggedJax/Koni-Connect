@@ -28,12 +28,24 @@ class DownloadPrefs(context: Context) {
         get() = sanitizeFolder(prefs.getString(KEY_FOLDER, null))
         set(v) = prefs.edit().putString(KEY_FOLDER, sanitizeFolder(v)).apply()
 
+    /** Queues new files of the chosen type on connect and whenever the camera reports one. Off by default. */
+    var autoDownload: Boolean
+        get() = prefs.getBoolean(KEY_AUTO, false)
+        set(v) = prefs.edit().putBoolean(KEY_AUTO, v).apply()
+
+    /** True once the notification permission rationale has been shown. */
+    var notificationsAsked: Boolean
+        get() = prefs.getBoolean(KEY_NOTIF_ASKED, false)
+        set(v) = prefs.edit().putBoolean(KEY_NOTIF_ASKED, v).apply()
+
     fun accepts(item: CardItem) = mode.accepts(item.kind)
 
     private companion object {
         const val KEY_MODE = "mode"
         const val KEY_DELETE = "delete_after"
         const val KEY_FOLDER = "folder"
+        const val KEY_AUTO = "auto_download"
+        const val KEY_NOTIF_ASKED = "notifications_asked"
     }
 }
 

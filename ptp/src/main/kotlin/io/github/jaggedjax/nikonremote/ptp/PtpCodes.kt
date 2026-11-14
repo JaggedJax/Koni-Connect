@@ -18,6 +18,7 @@ object OpCode {
     const val GET_DEVICE_PROP_VALUE = 0x1015
     const val SET_DEVICE_PROP_VALUE = 0x1016
     const val GET_PARTIAL_OBJECT = 0x101B
+    const val GET_OBJECT_PROP_LIST = 0x9805 // MTP
 
     // Nikon
     const val NIKON_INITIATE_CAPTURE_REC_IN_SDRAM = 0x90C0
@@ -55,6 +56,7 @@ object ResponseCode {
 object EventCode {
     const val OBJECT_ADDED = 0x4002
     const val OBJECT_REMOVED = 0x4003
+    const val STORE_REMOVED = 0x4005
     const val DEVICE_PROP_CHANGED = 0x4006
     const val STORE_FULL = 0x400A
     const val CAPTURE_COMPLETE = 0x400D

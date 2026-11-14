@@ -24,6 +24,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -47,7 +49,13 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     private val client: PtpIpClient? get() = manager.client
 
+    private val queue = (app as NikonRemoteApplication).downloadQueue
+
     init {
+        // Downloads wait while live view owns the camera.
+        viewModelScope.launch {
+            _state.map { it.liveOn }.distinctUntilChanged().collect { queue.liveViewActive.value = it }
+        }
         viewModelScope.launch {
             // Re-bind to the current client so events survive a reconnect.
             manager.state.collectLatest {
@@ -222,6 +230,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        queue.liveViewActive.value = false
         liveJob?.cancel()
         val camera = client?.camera
         if (_state.value.liveOn && camera != null) {

@@ -7,8 +7,14 @@ import android.database.sqlite.SQLiteOpenHelper
 import io.github.jaggedjax.nikonremote.ptp.CardItem
 import io.github.jaggedjax.nikonremote.ptp.MediaKind
 
+/** One persisted download; [state] is [QUEUE_PENDING] or [QUEUE_FAILED]. */
+data class QueueRecord(val key: String, val state: String, val attempts: Int, val lastError: String?, val fromBulk: Boolean)
+
+const val QUEUE_PENDING = "PENDING"
+const val QUEUE_FAILED = "FAILED"
+
 /** Metadata cache keyed by (camera serial, filename, size, capture date). Handles are never stored. */
-class CatalogDb(context: Context) : SQLiteOpenHelper(context, "catalog.db", null, 2) {
+class CatalogDb(context: Context) : SQLiteOpenHelper(context, "catalog.db", null, 3) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -18,10 +24,53 @@ class CatalogDb(context: Context) : SQLiteOpenHelper(context, "catalog.db", null
                 PRIMARY KEY(serial, filename, size, captured))""",
         )
         createDownloads(db)
+        createQueue(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) createDownloads(db)
+        if (oldVersion < 3) createQueue(db)
+    }
+
+    private fun createQueue(db: SQLiteDatabase) = db.execSQL(
+        """CREATE TABLE IF NOT EXISTS queue(
+            serial TEXT NOT NULL, item_key TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT, from_bulk INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(serial, item_key))""",
+    )
+
+    /** Download queue rows for [serial], oldest first. */
+    fun queue(serial: String): List<QueueRecord> = readableDatabase.query(
+        "queue", arrayOf("item_key", "state", "attempts", "last_error", "from_bulk"), "serial=?", arrayOf(serial),
+        null, null, "rowid",
+    ).use { c ->
+        buildList {
+            while (c.moveToNext()) {
+                add(QueueRecord(c.getString(0), c.getString(1), c.getInt(2), c.getString(3), c.getInt(4) != 0))
+            }
+        }
+    }
+
+    /** Inserts or updates a queue row; an existing row keeps its position. */
+    fun saveQueued(serial: String, r: QueueRecord) {
+        val v = ContentValues().apply {
+            put("state", r.state); put("attempts", r.attempts); put("last_error", r.lastError)
+            put("from_bulk", if (r.fromBulk) 1 else 0)
+        }
+        val db = writableDatabase
+        if (db.update("queue", v, "serial=? AND item_key=?", arrayOf(serial, r.key)) == 0) {
+            v.put("serial", serial); v.put("item_key", r.key)
+            db.insert("queue", null, v)
+        }
+    }
+
+    fun removeQueued(serial: String, key: String) {
+        writableDatabase.delete("queue", "serial=? AND item_key=?", arrayOf(serial, key))
+    }
+
+    /** Removes the rows in [state] (or all rows when null) for [serial]. */
+    fun clearQueue(serial: String, state: String? = null) {
+        if (state == null) writableDatabase.delete("queue", "serial=?", arrayOf(serial))
+        else writableDatabase.delete("queue", "serial=? AND state=?", arrayOf(serial, state))
     }
 
     private fun createDownloads(db: SQLiteDatabase) = db.execSQL(
@@ -58,6 +107,13 @@ class CatalogDb(context: Context) : SQLiteOpenHelper(context, "catalog.db", null
                 )
             }
         }
+    }
+
+    fun remove(serial: String, item: CardItem) {
+        writableDatabase.delete(
+            "items", "serial=? AND filename=? AND size=? AND captured=?",
+            arrayOf(serial, item.filename, item.size.toString(), item.captureDate),
+        )
     }
 
     /** Replaces everything cached for [serial] with [items]. */

@@ -37,6 +37,9 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
     private var job: Job? = null
     private var usbSession = false
 
+    /** True while the session runs over a USB cable rather than Wi-Fi. */
+    val isUsb: Boolean get() = usbSession
+
     /** False after the Wi-Fi network was lost; true while the network is up and only the session may have failed. */
     @Volatile
     private var netUp = false

@@ -1,5 +1,19 @@
 package io.github.jaggedjax.nikonremote.ui
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import io.github.jaggedjax.nikonremote.R
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -23,10 +37,13 @@ import io.github.jaggedjax.nikonremote.camera.ConnectionState
 @Composable
 fun NikonRemoteApp(manager: CameraConnectionManager, prefs: AppPrefs) {
     val state by manager.state.collectAsState()
-    var remote by remember { mutableStateOf(false) }
-    var settings by remember { mutableStateOf(false) }
-    var galleryRefresh by remember { mutableIntStateOf(0) }
-    val downloads = (LocalContext.current.applicationContext as NikonRemoteApplication).downloadQueue.prefs
+    var remote by rememberSaveable { mutableStateOf(false) }
+    var settings by rememberSaveable { mutableStateOf(false) }
+    var galleryRefresh by rememberSaveable { mutableIntStateOf(0) }
+    var confirmDisconnect by rememberSaveable { mutableStateOf(false) }
+    val queue = (LocalContext.current.applicationContext as NikonRemoteApplication).downloadQueue
+    val downloads = queue.prefs
+    val dl by queue.state.collectAsState()
     val foreground by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val resumed = foreground.isAtLeast(Lifecycle.State.RESUMED)
 
@@ -73,12 +90,31 @@ fun NikonRemoteApp(manager: CameraConnectionManager, prefs: AppPrefs) {
         else -> last
     }
     if (cam != null && (online || offlineShown)) {
-        if (remote) RemoteScreen(
-            onBack = { remote = false; galleryRefresh++ }, keepScreenOn = prefs.keepScreenOnLive, online = online,
-        ) else GalleryScreen(
-            cam.first, cam.second, state, onDisconnect = manager::disconnect, onReconnect = { manager.reconnect() },
-            onRemote = { remote = true }, onSettings = { settings = true }, refreshKey = galleryRefresh,
-        )
+        val barVisible = dl.showsSyncBar
+        val waiting = dl.queued + (if (dl.active) 1 else 0)
+        Column(Modifier.fillMaxSize()) {
+            // With the bar showing it owns the navigation-bar inset, so the screen above must not pad for it again.
+            Box(Modifier.weight(1f).then(if (barVisible) Modifier.consumeWindowInsets(WindowInsets.navigationBars) else Modifier)) {
+                if (remote) RemoteScreen(
+                    onBack = { remote = false; galleryRefresh++ }, keepScreenOn = prefs.keepScreenOnLive, online = online,
+                ) else GalleryScreen(
+                    cam.first, cam.second, state,
+                    onDisconnect = { if (waiting > 0) confirmDisconnect = true else manager.disconnect() },
+                    onReconnect = { manager.reconnect() },
+                    onRemote = { remote = true }, onSettings = { settings = true }, refreshKey = galleryRefresh,
+                )
+            }
+            if (barVisible) SyncBar(queue, Modifier.navigationBarsPadding())
+        }
+        if (confirmDisconnect) {
+            AlertDialog(
+                onDismissRequest = { confirmDisconnect = false },
+                title = { Text(stringResource(R.string.disconnect_confirm_title)) },
+                text = { Text(stringResource(R.string.disconnect_confirm_body, waiting)) },
+                confirmButton = { TextButton(onClick = { confirmDisconnect = false; manager.disconnect() }) { Text(stringResource(R.string.disconnect)) } },
+                dismissButton = { TextButton(onClick = { confirmDisconnect = false }) { Text(stringResource(R.string.cancel)) } },
+            )
+        }
         return
     }
 

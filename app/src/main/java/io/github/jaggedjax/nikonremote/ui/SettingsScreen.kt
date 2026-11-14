@@ -55,6 +55,7 @@ fun SettingsScreen(app: AppPrefs, downloads: DownloadPrefs, onBack: () -> Unit) 
     val theme by app.theme.collectAsState()
     var mode by remember { mutableStateOf(downloads.mode) }
     var delete by remember { mutableStateOf(downloads.deleteAfter) }
+    var autoDownload by remember { mutableStateOf(downloads.autoDownload) }
     var confirm by remember { mutableStateOf(false) }
     var folder by remember { mutableStateOf(downloads.folder) }
     var keepOn by remember { mutableStateOf(app.keepScreenOnLive) }
@@ -97,6 +98,7 @@ fun SettingsScreen(app: AppPrefs, downloads: DownloadPrefs, onBack: () -> Unit) 
                     ),
                 ) { mode = m; downloads.mode = m }
             }
+            SwitchRow(R.string.auto_download, autoDownload) { autoDownload = it; downloads.autoDownload = it }
             SwitchRow(R.string.delete_after, delete) { if (it) confirm = true else { delete = false; downloads.deleteAfter = false } }
 
             Section(R.string.section_appearance)

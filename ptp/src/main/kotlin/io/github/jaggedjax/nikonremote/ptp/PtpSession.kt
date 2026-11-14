@@ -5,10 +5,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicIntegerArray
 
 /** One PTP session over a [PtpTransport]. Operations are serialised; IDs are never reused. */
 open class PtpSession(private val transport: PtpTransport, private val sessionId: Long = 1) : Closeable {
     private val mutex = Mutex()
+    private val waiting = AtomicIntegerArray(PtpPriority.LEVELS)
     private var nextTid = 0L
 
     val events: Flow<PtpEvent> get() = transport.events
@@ -18,10 +20,20 @@ open class PtpSession(private val transport: PtpTransport, private val sessionId
         op: PtpOperation,
         dataOut: ByteArray? = null,
         sink: DataSink? = null,
-    ): PtpResult = mutex.withLock {
-        // OpenSession uses tid 0; everything after it starts at 1.
-        val tid = nextTid++
-        transport.transact(op, tid, dataOut, sink)
+    ): PtpResult {
+        val level = PtpPriority.current()
+        waiting.incrementAndGet(level)
+        try {
+            // Let a more urgent caller (preview over thumbnail over download chunk over listing) go first.
+            while ((0 until level).any { waiting.get(it) > 0 }) delay(YIELD_MS)
+            return mutex.withLock {
+                // OpenSession uses tid 0; everything after it starts at 1.
+                val tid = nextTid++
+                transport.transact(op, tid, dataOut, sink)
+            }
+        } finally {
+            waiting.decrementAndGet(level)
+        }
     }
 
     /** Runs one operation, throwing [PtpResponseException] unless the response is OK. */
@@ -95,6 +107,13 @@ open class PtpSession(private val transport: PtpTransport, private val sessionId
     suspend fun getPartialObject(handle: Long, offset: Long, length: Long): ByteArray =
         requireData(transact(OpCode.GET_PARTIAL_OBJECT, handle, offset, length), OpCode.GET_PARTIAL_OBJECT)
 
+    /** All properties of the objects under [handle] in one transaction (MTP). */
+    suspend fun getObjectPropList(handle: Long, format: Int, propCode: Long, group: Long, depth: Long): ByteArray =
+        requireData(
+            transact(OpCode.GET_OBJECT_PROP_LIST, handle, format.toLong(), propCode, group, depth),
+            OpCode.GET_OBJECT_PROP_LIST,
+        )
+
     suspend fun deleteObject(handle: Long) { transact(OpCode.DELETE_OBJECT, handle) }
 
     suspend fun getPropDesc(code: Int): DevicePropDesc =
@@ -112,6 +131,7 @@ open class PtpSession(private val transport: PtpTransport, private val sessionId
     override fun close() = transport.close()
 
     companion object {
+        private const val YIELD_MS = 15L
         private const val BUSY_FIRST_DELAY_MS = 100L
         private const val BUSY_MAX_DELAY_MS = 1_000L
         private const val BUSY_RETRY_MS = 10_000L
@@ -120,7 +140,7 @@ open class PtpSession(private val transport: PtpTransport, private val sessionId
         private val IDEMPOTENT_READS = setOf(
             OpCode.GET_OBJECT_INFO, OpCode.GET_THUMB, OpCode.GET_PARTIAL_OBJECT, OpCode.NIKON_GET_PARTIAL_OBJECT_EX,
             OpCode.GET_STORAGE_IDS, OpCode.GET_STORAGE_INFO, OpCode.GET_OBJECT_HANDLES,
-            OpCode.GET_DEVICE_PROP_DESC, OpCode.NIKON_GET_LARGE_THUMB,
+            OpCode.GET_DEVICE_PROP_DESC, OpCode.NIKON_GET_LARGE_THUMB, OpCode.GET_OBJECT_PROP_LIST,
         )
 
         /** Receives a one-line description of each failed operation; set by the app to feed its log. */
