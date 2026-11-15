@@ -111,7 +111,7 @@ import io.github.jaggedjax.nikonremote.camera.errorMessage
 import io.github.jaggedjax.nikonremote.settings.AppLog
 import io.github.jaggedjax.nikonremote.gallery.GalleryFilter
 import io.github.jaggedjax.nikonremote.gallery.GalleryViewModel
-import io.github.jaggedjax.nikonremote.gallery.filtered
+import io.github.jaggedjax.nikonremote.gallery.grouped
 import io.github.jaggedjax.nikonremote.ptp.CardItem
 import io.github.jaggedjax.nikonremote.ptp.MediaKind
 import java.time.format.DateTimeFormatter
@@ -236,7 +236,10 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(serial, lifecycle, online) { if (online) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.pollStatus() } }
 
-    val shown = remember(state.items, filter, downloaded) { state.items.filtered(filter, downloaded) }
+    val grid = remember(state.items, filter, downloaded) { state.items.grouped(filter, downloaded) }
+    val shown = grid.shown
+    // A RAW+JPEG cell stands for both files.
+    fun withRaws(keys: Collection<String>): Set<String> = keys.toHashSet().also { all -> keys.forEach { k -> grid.raws[k]?.let { all += it.key } } }
     val fresh = remember(state.items, downloaded, dl.queued) { vm.newItems(downloaded) }
     val dateFormat = remember { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM) }
     val entries = remember(shown) {
@@ -263,7 +266,7 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
     if (previewKey != null && previewIndex != null && previewIndex >= 0) {
         PreviewPager(
             shown, previewIndex, vm, downloaded, rows, dl, online, sharing, shareError,
-            onDownload = { item -> if (online) startDownload { vm.download(listOf(item.key), front = true) } },
+            onDownload = { item -> if (online) startDownload { vm.download(withRaws(listOf(item.key)), front = true) } },
             onCancel = vm.queue::cancel,
             onRetry = { vm.queue.retryFailed(it) },
             onOpen = { item, uri -> openSaved(context, uri, item) },
@@ -297,7 +300,7 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
                             Icon(painterResource(R.drawable.ic_camera), stringResource(R.string.remote))
                         }
                     } else {
-                        IconButton(onClick = { startDownload { vm.download(selected); selected = emptySet() } }, enabled = online) {
+                        IconButton(onClick = { startDownload { vm.download(withRaws(selected)); selected = emptySet() } }, enabled = online) {
                             Icon(painterResource(R.drawable.ic_download), stringResource(R.string.download))
                         }
                     }
@@ -390,7 +393,9 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
                                     .padding(horizontal = 8.dp, vertical = 8.dp),
                             )
                             is GridEntry.Photo -> Cell(
-                                entry.item, vm, entry.item.key in selected, entry.item.key in downloaded, reading = state.loading && online,
+                                entry.item, vm, entry.item.key in selected,
+                                entry.item.key in downloaded && grid.raws[entry.item.key]?.let { it.key in downloaded } != false,
+                                paired = entry.item.key in grid.raws, reading = state.loading && online,
                                 onClick = {
                                     if (selected.isNotEmpty()) selected = if (entry.item.key in selected) selected - entry.item.key else selected + entry.item.key
                                     else if (entry.item.live) previewKey = entry.item.key
@@ -419,7 +424,7 @@ private fun filterLabel(f: GalleryFilter) = stringResource(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Cell(item: CardItem, vm: GalleryViewModel, selected: Boolean, saved: Boolean, reading: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun Cell(item: CardItem, vm: GalleryViewModel, selected: Boolean, saved: Boolean, paired: Boolean, reading: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     // Leaving composition (scrolled away) cancels the load, which drops it from the camera queue.
     // Keyed on `live` so a cell reloads once the camera is back; one retry covers a transient miss.
     val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, item.key, item.live) {
@@ -429,9 +434,14 @@ private fun Cell(item: CardItem, vm: GalleryViewModel, selected: Boolean, saved:
         when (item.kind) { MediaKind.JPEG -> R.string.filter_jpeg; MediaKind.RAW -> R.string.filter_raw; MediaKind.VIDEO -> R.string.filter_video },
     )
     val badge = stringResource(
-        when (item.kind) { MediaKind.JPEG -> R.string.badge_jpeg; MediaKind.RAW -> R.string.badge_raw; MediaKind.VIDEO -> R.string.badge_video },
+        when {
+            paired -> R.string.badge_raw_jpeg
+            item.kind == MediaKind.JPEG -> R.string.badge_jpeg
+            item.kind == MediaKind.RAW -> R.string.badge_raw
+            else -> R.string.badge_video
+        },
     )
-    val cellLabel = "${item.filename}, $kind"
+    val cellLabel = "${item.filename}, ${if (paired) badge else kind}"
     val state = listOfNotNull(
         if (selected) stringResource(R.string.a11y_selected) else null,
         if (saved) stringResource(R.string.a11y_downloaded) else null,

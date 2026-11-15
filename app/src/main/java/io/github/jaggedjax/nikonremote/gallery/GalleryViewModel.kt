@@ -20,6 +20,7 @@ import io.github.jaggedjax.nikonremote.ptp.PtpEvent
 import io.github.jaggedjax.nikonremote.ptp.PtpIpClient
 import io.github.jaggedjax.nikonremote.ptp.PtpPriority
 import io.github.jaggedjax.nikonremote.ptp.PtpResponseException
+import io.github.jaggedjax.nikonremote.ptp.rawJpegPairs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -323,4 +324,19 @@ fun List<CardItem>.filtered(f: GalleryFilter, downloaded: Set<String> = emptySet
     GalleryFilter.JPEG -> filter { it.kind == MediaKind.JPEG }
     GalleryFilter.RAW -> filter { it.kind == MediaKind.RAW }
     GalleryFilter.VIDEO -> filter { it.kind == MediaKind.VIDEO }
+}
+
+/** What the grid shows: [shown] items, and for each JPEG that stands for a RAW+JPEG pair its hidden RAW ([raws]). */
+class GridItems(val shown: List<CardItem>, val raws: Map<String, CardItem>)
+
+/** Like [filtered], but under All and New a RAW+JPEG pair is one entry. */
+fun List<CardItem>.grouped(f: GalleryFilter, downloaded: Set<String> = emptySet()): GridItems {
+    if (f != GalleryFilter.ALL && f != GalleryFilter.NOT_DOWNLOADED) return GridItems(filtered(f, downloaded), emptyMap())
+    val pairs = rawJpegPairs(this)
+    val hidden = pairs.values.mapTo(HashSet()) { it.key }
+    val entries = filter { it.key !in hidden }
+    val shown = if (f == GalleryFilter.ALL) entries else entries.filter {
+        it.key !in downloaded || pairs[it.key]?.let { raw -> raw.key !in downloaded } == true
+    }
+    return GridItems(shown, pairs)
 }

@@ -851,7 +851,8 @@ buttons, including the ✓ badges.
 - 13.19: round shutter button fixed at the bottom with haptic feedback and a spinner while busy, Autofocus beside it;
   live view sits outside the scrolling settings (full width in portrait, full height in landscape beside the settings);
   "Couldn't focus" clears on the next action. Returning to the gallery already uses the event path (13.15).
-- 13.20: badge strings are in `strings.xml`, README status updated. Not done: grouping RAW+JPEG pairs into one cell (optional).
+- 13.20: badge strings are in `strings.xml`, README status updated. RAW+JPEG pairs (same storage, base name, capture time within 2 s)
+  show as one **RAW+JPEG** cell under All and New (`rawJpegPairs`); the cell downloads both files, and the JPEG/RAW/Video filters list files individually.
 
 ### Testing additions
 
