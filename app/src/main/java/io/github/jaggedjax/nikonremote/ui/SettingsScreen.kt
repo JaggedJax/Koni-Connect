@@ -5,6 +5,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import io.github.jaggedjax.nikonremote.download.MediaSaver
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -65,6 +68,10 @@ fun SettingsScreen(app: AppPrefs, downloads: DownloadPrefs, onBack: () -> Unit) 
     var autoReconnect by remember { mutableStateOf(app.autoReconnect) }
     var grace by remember { mutableStateOf(app.backgroundGraceMinutes) }
     var copied by remember { mutableStateOf(false) }
+    var readAccess by remember { mutableStateOf(MediaSaver.hasReadAccess(context)) }
+    val readPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        readAccess = MediaSaver.hasReadAccess(context)
+    }
 
     Scaffold(
         topBar = {
@@ -100,7 +107,16 @@ fun SettingsScreen(app: AppPrefs, downloads: DownloadPrefs, onBack: () -> Unit) 
                     ),
                 ) { mode = m; downloads.mode = m }
             }
-            SwitchRow(R.string.auto_download, autoDownload) { autoDownload = it; downloads.autoDownload = it }
+            SwitchRow(R.string.auto_download, autoDownload) {
+                autoDownload = it; downloads.autoDownload = it
+                if (it && !readAccess) readPermission.launch(MediaSaver.readPermissions())
+            }
+            if (MediaSaver.readPermissions().isNotEmpty()) {
+                OutlinedButton(onClick = { readPermission.launch(MediaSaver.readPermissions()) }, enabled = !readAccess, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(if (readAccess) R.string.detect_saved_granted else R.string.detect_saved))
+                }
+                if (!readAccess) Text(stringResource(R.string.detect_saved_hint), style = MaterialTheme.typography.bodySmall)
+            }
             if (autoDownload) {
                 val parsed = runCatching { LocalDate.parse(autoSince) }.getOrNull()
                 OutlinedTextField(

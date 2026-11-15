@@ -327,6 +327,14 @@ class DownloadQueue(
             val client = manager.client ?: throw IllegalStateException("Camera disconnected")
             val serial = client.deviceInfo.serialNumber
             attach(serial)
+            if (item.size > 0) {
+                val existing = withContext(Dispatchers.IO) { saver.findExisting(item) }
+                if (existing != null) {
+                    AppLog.add("Already saved, skipping: ${item.filename}")
+                    finishSaved(job, item, serial, existing, skipped = true)
+                    return
+                }
+            }
             val priority = if (job.fromBulk) PtpPriority.DOWNLOAD else PtpPriority.THUMBNAIL
             val uri = withContext(Dispatchers.IO + priority) {
                 // Handles change between sessions: confirm this one is still the same file.
@@ -364,16 +372,7 @@ class DownloadQueue(
             }
             if (uri == null) { stale(job, client); return }
             AppLog.add("Download finished: ${item.filename} (${item.size} bytes)")
-            withContext(Dispatchers.IO) { db.markDownloaded(serial, item.key, uri.toString()) }
-            val savedSize = withContext(Dispatchers.IO) { saver.sizeOf(uri) }
-            uris[item.key] = uri.toString()
-            _downloaded.update { it + item.key }
-            _state.update { it.copy(completed = it.completed + 1, lastSaved = uri.toString()) }
-            complete(job, uri)
-            if (prefs.deleteAfter && job.fromBulk) {
-                if (savedSize == item.size) deleteFromCamera(item)
-                else AppLog.add("Not deleting ${item.filename}: saved $savedSize bytes, camera has ${item.size}")
-            }
+            finishSaved(job, item, serial, uri, skipped = false)
         } catch (e: CancellationException) {
             if (tasks.none { it === job }) job.result?.cancel()
             throw e
@@ -391,6 +390,19 @@ class DownloadQueue(
             onFailure(job, item, e)
         } finally {
             if (activeKey == job.key) activeKey = null
+        }
+    }
+
+    private suspend fun finishSaved(job: Task, item: CardItem, serial: String, uri: Uri, skipped: Boolean) {
+        withContext(Dispatchers.IO) { db.markDownloaded(serial, item.key, uri.toString()) }
+        val savedSize = if (skipped) -1L else withContext(Dispatchers.IO) { saver.sizeOf(uri) }
+        uris[item.key] = uri.toString()
+        _downloaded.update { it + item.key }
+        _state.update { it.copy(completed = it.completed + 1, lastSaved = uri.toString()) }
+        complete(job, uri)
+        if (prefs.deleteAfter && job.fromBulk && !skipped) {
+            if (savedSize == item.size) deleteFromCamera(item)
+            else AppLog.add("Not deleting ${item.filename}: saved $savedSize bytes, camera has ${item.size}")
         }
     }
 
