@@ -46,6 +46,7 @@ import io.github.jaggedjax.nikonremote.download.sanitizeFolder
 import io.github.jaggedjax.nikonremote.settings.AppLog
 import io.github.jaggedjax.nikonremote.settings.AppPrefs
 import io.github.jaggedjax.nikonremote.settings.ThemeMode
+import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -56,6 +57,7 @@ fun SettingsScreen(app: AppPrefs, downloads: DownloadPrefs, onBack: () -> Unit) 
     var mode by remember { mutableStateOf(downloads.mode) }
     var delete by remember { mutableStateOf(downloads.deleteAfter) }
     var autoDownload by remember { mutableStateOf(downloads.autoDownload) }
+    var autoSince by remember { mutableStateOf(downloads.autoSince?.toString().orEmpty()) }
     var confirm by remember { mutableStateOf(false) }
     var folder by remember { mutableStateOf(downloads.folder) }
     var keepOn by remember { mutableStateOf(app.keepScreenOnLive) }
@@ -99,6 +101,22 @@ fun SettingsScreen(app: AppPrefs, downloads: DownloadPrefs, onBack: () -> Unit) 
                 ) { mode = m; downloads.mode = m }
             }
             SwitchRow(R.string.auto_download, autoDownload) { autoDownload = it; downloads.autoDownload = it }
+            if (autoDownload) {
+                val parsed = runCatching { LocalDate.parse(autoSince) }.getOrNull()
+                OutlinedTextField(
+                    value = autoSince,
+                    onValueChange = {
+                        autoSince = it
+                        if (it.isBlank()) downloads.autoSince = null
+                        else runCatching { LocalDate.parse(it) }.getOrNull()?.let { d -> downloads.autoSince = d }
+                    },
+                    label = { Text(stringResource(R.string.auto_download_since)) },
+                    supportingText = { Text(stringResource(R.string.auto_download_since_hint)) },
+                    isError = autoSince.isNotBlank() && parsed == null,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             SwitchRow(R.string.delete_after, delete) { if (it) confirm = true else { delete = false; downloads.deleteAfter = false } }
 
             Section(R.string.section_appearance)

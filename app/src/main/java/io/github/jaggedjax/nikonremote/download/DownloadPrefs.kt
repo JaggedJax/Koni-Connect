@@ -3,6 +3,7 @@ package io.github.jaggedjax.nikonremote.download
 import android.content.Context
 import io.github.jaggedjax.nikonremote.ptp.CardItem
 import io.github.jaggedjax.nikonremote.ptp.MediaKind
+import java.time.LocalDate
 
 /** Which files "Download all new" picks up. */
 enum class FileMode(val accepts: (MediaKind) -> Boolean) {
@@ -33,6 +34,11 @@ class DownloadPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO, false)
         set(v) = prefs.edit().putBoolean(KEY_AUTO, v).apply()
 
+    /** Auto-download skips photos captured before this date. Null downloads everything. */
+    var autoSince: LocalDate?
+        get() = runCatching { LocalDate.parse(prefs.getString(KEY_AUTO_SINCE, null) ?: "") }.getOrNull()
+        set(v) = prefs.edit().putString(KEY_AUTO_SINCE, v?.toString()).apply()
+
     /** True once the notification permission rationale has been shown. */
     var notificationsAsked: Boolean
         get() = prefs.getBoolean(KEY_NOTIF_ASKED, false)
@@ -40,11 +46,19 @@ class DownloadPrefs(context: Context) {
 
     fun accepts(item: CardItem) = mode.accepts(item.kind)
 
+    /** [accepts] plus the auto-download start date. Items with an unreadable date are kept. */
+    fun acceptsAuto(item: CardItem): Boolean {
+        val since = autoSince
+        val taken = item.captured?.toLocalDate()
+        return accepts(item) && (since == null || taken == null || !taken.isBefore(since))
+    }
+
     private companion object {
         const val KEY_MODE = "mode"
         const val KEY_DELETE = "delete_after"
         const val KEY_FOLDER = "folder"
         const val KEY_AUTO = "auto_download"
+        const val KEY_AUTO_SINCE = "auto_download_since"
         const val KEY_NOTIF_ASKED = "notifications_asked"
     }
 }
