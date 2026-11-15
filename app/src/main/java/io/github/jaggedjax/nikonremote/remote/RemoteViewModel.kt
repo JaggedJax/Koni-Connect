@@ -240,7 +240,6 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun autofocus() {
-        _state.update { it.copy(focusFailed = false) }
         run { if (!c().camera.autofocus()) _state.update { it.copy(focusFailed = true) } }
     }
 

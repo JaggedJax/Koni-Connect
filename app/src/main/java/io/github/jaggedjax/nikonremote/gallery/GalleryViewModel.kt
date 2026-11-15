@@ -20,6 +20,7 @@ import io.github.jaggedjax.nikonremote.ptp.PtpEvent
 import io.github.jaggedjax.nikonremote.ptp.PtpIpClient
 import io.github.jaggedjax.nikonremote.ptp.PtpPriority
 import io.github.jaggedjax.nikonremote.ptp.PtpResponseException
+import io.github.jaggedjax.nikonremote.ptp.rawJpegPairs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -323,4 +324,26 @@ fun List<CardItem>.filtered(f: GalleryFilter, downloaded: Set<String> = emptySet
     GalleryFilter.JPEG -> filter { it.kind == MediaKind.JPEG }
     GalleryFilter.RAW -> filter { it.kind == MediaKind.RAW }
     GalleryFilter.VIDEO -> filter { it.kind == MediaKind.VIDEO }
+}
+
+/**
+ * What the grid shows: [shown] items, and for each JPEG that stands for a RAW+JPEG pair its hidden RAW ([raws]).
+ * [accepts] is the download file-type option, which decides what "saved" means for a pair.
+ */
+class GridItems(val shown: List<CardItem>, val raws: Map<String, CardItem>, private val accepts: (CardItem) -> Boolean = { true }) {
+    /** A pair is saved once every half the file-type option picks up is; other items when they are. */
+    fun isSaved(item: CardItem, downloaded: Set<String>): Boolean {
+        val raw = raws[item.key] ?: return item.key in downloaded
+        return listOf(item, raw).filter(accepts).all { it.key in downloaded }
+    }
+}
+
+/** Like [filtered], but under All and New a RAW+JPEG pair is one entry. */
+fun List<CardItem>.grouped(f: GalleryFilter, downloaded: Set<String> = emptySet(), accepts: (CardItem) -> Boolean = { true }): GridItems {
+    if (f != GalleryFilter.ALL && f != GalleryFilter.NOT_DOWNLOADED) return GridItems(filtered(f, downloaded), emptyMap(), accepts)
+    val pairs = rawJpegPairs(this)
+    val hidden = pairs.values.mapTo(HashSet()) { it.key }
+    val entries = filter { it.key !in hidden }
+    val grid = GridItems(entries, pairs, accepts)
+    return if (f == GalleryFilter.ALL) grid else GridItems(entries.filter { !grid.isSaved(it, downloaded) }, pairs, accepts)
 }

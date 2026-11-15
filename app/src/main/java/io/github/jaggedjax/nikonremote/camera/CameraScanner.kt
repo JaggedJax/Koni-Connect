@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.location.LocationManager
+import androidx.core.location.LocationManagerCompat
 import android.net.wifi.ScanResult
 import android.net.wifi.WifiManager
 import androidx.core.content.ContextCompat
@@ -33,7 +34,7 @@ class CameraScanner(private val context: Context) {
     val results: StateFlow<List<NearbyNetwork>> = _results.asStateFlow()
 
     val locationEnabled: Boolean
-        get() = context.getSystemService(LocationManager::class.java)?.let { androidx.core.location.LocationManagerCompat.isLocationEnabled(it) } == true
+        get() = context.getSystemService(LocationManager::class.java)?.let { LocationManagerCompat.isLocationEnabled(it) } == true
 
     @SuppressLint("MissingPermission")
     fun start(savedSsid: String) {

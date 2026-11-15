@@ -111,7 +111,7 @@ import io.github.jaggedjax.nikonremote.camera.errorMessage
 import io.github.jaggedjax.nikonremote.settings.AppLog
 import io.github.jaggedjax.nikonremote.gallery.GalleryFilter
 import io.github.jaggedjax.nikonremote.gallery.GalleryViewModel
-import io.github.jaggedjax.nikonremote.gallery.filtered
+import io.github.jaggedjax.nikonremote.gallery.grouped
 import io.github.jaggedjax.nikonremote.ptp.CardItem
 import io.github.jaggedjax.nikonremote.ptp.MediaKind
 import java.time.format.DateTimeFormatter
@@ -236,7 +236,13 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(serial, lifecycle, online) { if (online) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.pollStatus() } }
 
-    val shown = remember(state.items, filter, downloaded) { state.items.filtered(filter, downloaded) }
+    val mode = vm.queue.prefs.mode
+    val grid = remember(state.items, filter, downloaded, mode) { state.items.grouped(filter, downloaded) { vm.queue.prefs.accepts(it) } }
+    val shown = grid.shown
+    // Keys picked earlier can be hidden now (a RAW inside its pair, or a JPEG under the RAW filter).
+    val picked = remember(selected, shown) { val visible = shown.mapTo(HashSet()) { it.key }; selected.filterTo(HashSet()) { it in visible } }
+    // A RAW+JPEG cell stands for both files.
+    fun withRaws(keys: Collection<String>): Set<String> = keys.toHashSet().also { all -> keys.forEach { k -> grid.raws[k]?.let { all += it.key } } }
     val fresh = remember(state.items, downloaded, dl.queued) { vm.newItems(downloaded) }
     val dateFormat = remember { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM) }
     val entries = remember(shown) {
@@ -262,8 +268,8 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
     LaunchedEffect(previewKey, previewIndex, state.loading) { if (previewKey != null && previewIndex == -1 && !state.loading) previewKey = null }
     if (previewKey != null && previewIndex != null && previewIndex >= 0) {
         PreviewPager(
-            shown, previewIndex, vm, downloaded, rows, dl, online, sharing, shareError,
-            onDownload = { item -> if (online) startDownload { vm.download(listOf(item.key), front = true) } },
+            shown, grid.raws, previewIndex, vm, downloaded, rows, dl, online, sharing, shareError,
+            onDownload = { item -> if (online) startDownload { vm.download(withRaws(listOf(item.key)), front = true) } },
             onCancel = vm.queue::cancel,
             onRetry = { vm.queue.retryFailed(it) },
             onOpen = { item, uri -> openSaved(context, uri, item) },
@@ -280,7 +286,7 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
             TopAppBar(
                 title = {
                     Text(
-                        if (selected.isEmpty()) model else stringResource(R.string.selected_count, selected.size),
+                        if (selected.isEmpty()) model else stringResource(R.string.selected_count, picked.size),
                     )
                 },
                 navigationIcon = {
@@ -297,7 +303,7 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
                             Icon(painterResource(R.drawable.ic_camera), stringResource(R.string.remote))
                         }
                     } else {
-                        IconButton(onClick = { startDownload { vm.download(selected); selected = emptySet() } }, enabled = online) {
+                        IconButton(onClick = { startDownload { vm.download(withRaws(picked)); selected = emptySet() } }, enabled = online) {
                             Icon(painterResource(R.drawable.ic_download), stringResource(R.string.download))
                         }
                     }
@@ -336,7 +342,7 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 GalleryFilter.entries.forEach { f ->
-                    FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(filterLabel(f)) })
+                    FilterChip(selected = filter == f, onClick = { filter = f; selected = emptySet() }, label = { Text(filterLabel(f)) })
                 }
             }
             status.summary(context)?.let {
@@ -390,7 +396,9 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
                                     .padding(horizontal = 8.dp, vertical = 8.dp),
                             )
                             is GridEntry.Photo -> Cell(
-                                entry.item, vm, entry.item.key in selected, entry.item.key in downloaded, reading = state.loading && online,
+                                entry.item, vm, entry.item.key in selected,
+                                grid.isSaved(entry.item, downloaded),
+                                paired = entry.item.key in grid.raws, reading = state.loading && online,
                                 onClick = {
                                     if (selected.isNotEmpty()) selected = if (entry.item.key in selected) selected - entry.item.key else selected + entry.item.key
                                     else if (entry.item.live) previewKey = entry.item.key
@@ -419,7 +427,7 @@ private fun filterLabel(f: GalleryFilter) = stringResource(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Cell(item: CardItem, vm: GalleryViewModel, selected: Boolean, saved: Boolean, reading: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun Cell(item: CardItem, vm: GalleryViewModel, selected: Boolean, saved: Boolean, paired: Boolean, reading: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     // Leaving composition (scrolled away) cancels the load, which drops it from the camera queue.
     // Keyed on `live` so a cell reloads once the camera is back; one retry covers a transient miss.
     val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, item.key, item.live) {
@@ -429,9 +437,14 @@ private fun Cell(item: CardItem, vm: GalleryViewModel, selected: Boolean, saved:
         when (item.kind) { MediaKind.JPEG -> R.string.filter_jpeg; MediaKind.RAW -> R.string.filter_raw; MediaKind.VIDEO -> R.string.filter_video },
     )
     val badge = stringResource(
-        when (item.kind) { MediaKind.JPEG -> R.string.badge_jpeg; MediaKind.RAW -> R.string.badge_raw; MediaKind.VIDEO -> R.string.badge_video },
+        when {
+            paired -> R.string.badge_raw_jpeg
+            item.kind == MediaKind.JPEG -> R.string.badge_jpeg
+            item.kind == MediaKind.RAW -> R.string.badge_raw
+            else -> R.string.badge_video
+        },
     )
-    val cellLabel = "${item.filename}, $kind"
+    val cellLabel = "${item.filename}, ${if (paired) badge else kind}"
     val state = listOfNotNull(
         if (selected) stringResource(R.string.a11y_selected) else null,
         if (saved) stringResource(R.string.a11y_downloaded) else null,
@@ -488,7 +501,7 @@ private fun Badge(text: String, modifier: Modifier) {
 
 @Composable
 private fun PreviewPager(
-    items: List<CardItem>, start: Int, vm: GalleryViewModel, downloaded: Set<String>, rows: List<QueueRow>, dl: DownloadState,
+    items: List<CardItem>, raws: Map<String, CardItem>, start: Int, vm: GalleryViewModel, downloaded: Set<String>, rows: List<QueueRow>, dl: DownloadState,
     online: Boolean, sharing: Boolean, shareError: Int?,
     onDownload: (CardItem) -> Unit, onCancel: (String) -> Unit, onRetry: (String) -> Unit,
     onOpen: (CardItem, Uri) -> Unit, onShare: (CardItem) -> Unit, onCurrent: (String) -> Unit, onClose: () -> Unit,
@@ -504,8 +517,12 @@ private fun PreviewPager(
             PreviewPage(item, vm, if (item.key in downloaded) vm.queue.uriOf(item.key) else null, onOpen)
         }
         val current = items[pager.currentPage.coerceIn(0, items.lastIndex)]
-        val savedUri = if (current.key in downloaded) vm.queue.uriOf(current.key) else null
-        val row = rows.firstOrNull { it.key == current.key }
+        // A RAW+JPEG pair is one unit: saved when both files are, with the row of whichever half is active or failed.
+        val partner = raws[current.key]
+        val keys = listOfNotNull(current.key, partner?.key)
+        val savedUri = if (keys.all { it in downloaded }) vm.queue.uriOf(current.key) else null
+        val pairRows = rows.filter { it.key in keys }
+        val row = pairRows.firstOrNull { it.status == RowStatus.FAILED } ?: pairRows.firstOrNull()
         Column(
             Modifier.align(Alignment.TopStart).fillMaxWidth()
                 .background(Brush.verticalGradient(listOf(Color(0xB3000000), Color.Transparent)))
@@ -520,16 +537,16 @@ private fun PreviewPager(
                         Text(stringResource(R.string.saved), color = Color.White, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 4.dp))
                         TextButton(onClick = { onOpen(current, savedUri) }, colors = previewButtonColors()) { Text(stringResource(R.string.open)) }
                     }
-                    row?.status == RowStatus.FAILED -> TextButton(onClick = { onRetry(current.key) }, colors = previewButtonColors()) { Text(stringResource(R.string.retry)) }
+                    row?.status == RowStatus.FAILED -> TextButton(onClick = { keys.forEach(onRetry) }, colors = previewButtonColors()) { Text(stringResource(R.string.retry)) }
                     row != null -> {
-                        if (dl.currentKey == current.key && dl.total > 0) {
+                        if (dl.currentKey in keys && dl.total > 0) {
                             CircularProgressIndicator(progress = { (dl.done.toFloat() / dl.total).coerceIn(0f, 1f) }, modifier = Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp)
                         } else {
                             CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp)
                         }
-                        TextButton(onClick = { onCancel(current.key) }, colors = previewButtonColors()) { Text(stringResource(R.string.cancel)) }
+                        TextButton(onClick = { keys.forEach(onCancel) }, colors = previewButtonColors()) { Text(stringResource(R.string.cancel)) }
                     }
-                    else -> TextButton(onClick = { onDownload(current) }, enabled = online && current.live, colors = previewButtonColors()) {
+                    else -> TextButton(onClick = { onDownload(current) }, enabled = online && current.live && partner?.live != false, colors = previewButtonColors()) {
                         Text(stringResource(R.string.download))
                     }
                 }

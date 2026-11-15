@@ -165,7 +165,7 @@ fun RemoteScreen(onBack: () -> Unit, keepScreenOn: Boolean, online: Boolean = tr
 private fun LiveView(frame: Bitmap?, tick: Int, onFocus: (Float, Float) -> Unit, modifier: Modifier) {
     Box(modifier, contentAlignment = Alignment.Center) {
         if (frame == null) {
-            CircularProgressIndicator()
+            Box(Modifier.aspectRatio(4f / 3f), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             return@Box
         }
         @Suppress("UNUSED_VARIABLE") val unused = tick
@@ -185,7 +185,7 @@ private fun ShutterBar(enabled: Boolean, busy: Boolean, onAutofocus: () -> Unit,
     val haptic = LocalHapticFeedback.current
     val shootLabel = stringResource(R.string.shutter)
     val ring = MaterialTheme.colorScheme.primary
-    val fill = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+    val fill = if (enabled || busy) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
     Row(modifier.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             OutlinedButton(onClick = onAutofocus, enabled = enabled, modifier = Modifier.padding(start = 16.dp)) {
