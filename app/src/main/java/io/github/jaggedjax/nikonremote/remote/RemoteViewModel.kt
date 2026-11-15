@@ -250,7 +250,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun run(block: suspend () -> Unit) {
         if (_state.value.busy) return
-        _state.update { it.copy(busy = true, message = null) }
+        _state.update { it.copy(busy = true, message = null, focusFailed = false) }
         viewModelScope.launch {
             try {
                 block()
