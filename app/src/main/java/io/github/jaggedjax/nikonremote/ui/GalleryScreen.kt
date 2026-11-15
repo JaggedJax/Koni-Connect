@@ -69,6 +69,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -146,7 +152,8 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    fun say(res: Int) { scope.launch { snackbar.showSnackbar(context.getString(res)) } }
+    val resources = androidx.compose.ui.platform.LocalResources.current
+    fun say(res: Int) { scope.launch { snackbar.showSnackbar(resources.getString(res)) } }
     var sharing by remember { mutableStateOf(false) }
     var shareError by remember { mutableStateOf<Int?>(null) }
 
@@ -254,6 +261,7 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
         return
     }
 
+    val showFab = online && selected.isEmpty() && !state.loading && state.error == null && fresh.isNotEmpty()
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
@@ -263,20 +271,46 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
                         if (selected.isEmpty()) model else stringResource(R.string.selected_count, selected.size),
                     )
                 },
-                actions = {
-                    if (selected.isEmpty()) {
-                        TextButton(onClick = onRemote, enabled = online) { Text(stringResource(R.string.remote)) }
-                        TextButton(onClick = onSettings) { Text(stringResource(R.string.settings)) }
-                        TextButton(onClick = onDisconnect) { Text(stringResource(R.string.disconnect)) }
-                    } else {
-                        TextButton(onClick = { startDownload { vm.download(selected); selected = emptySet() } }, enabled = online) {
-                            Text(stringResource(R.string.download))
+                navigationIcon = {
+                    if (selected.isNotEmpty()) {
+                        IconButton(onClick = { selected = emptySet() }) {
+                            Icon(painterResource(R.drawable.ic_close), stringResource(R.string.a11y_close_selection))
                         }
-                        TextButton(onClick = { selected = shown.mapTo(HashSet()) { it.key } }) { Text(stringResource(R.string.select_all)) }
-                        TextButton(onClick = { selected = emptySet() }) { Text(stringResource(R.string.clear_selection)) }
+                    }
+                },
+                actions = {
+                    var menu by remember { mutableStateOf(false) }
+                    if (selected.isEmpty()) {
+                        IconButton(onClick = onRemote, enabled = online) {
+                            Icon(painterResource(R.drawable.ic_camera), stringResource(R.string.remote))
+                        }
+                    } else {
+                        IconButton(onClick = { startDownload { vm.download(selected); selected = emptySet() } }, enabled = online) {
+                            Icon(painterResource(R.drawable.ic_download), stringResource(R.string.download))
+                        }
+                    }
+                    IconButton(onClick = { menu = true }) {
+                        Icon(painterResource(R.drawable.ic_more_vert), stringResource(R.string.more_options))
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        if (selected.isEmpty()) {
+                            DropdownMenuItem(text = { Text(stringResource(R.string.settings)) }, onClick = { menu = false; onSettings() })
+                            DropdownMenuItem(text = { Text(stringResource(R.string.disconnect)) }, onClick = { menu = false; onDisconnect() })
+                        } else {
+                            DropdownMenuItem(text = { Text(stringResource(R.string.select_all)) }, onClick = { menu = false; selected = shown.mapTo(HashSet()) { it.key } })
+                        }
                     }
                 },
             )
+        },
+        floatingActionButton = {
+            if (showFab) {
+                ExtendedFloatingActionButton(
+                    onClick = { startDownload { vm.downloadNew() } },
+                    icon = { Icon(painterResource(R.drawable.ic_download), null) },
+                    text = { Text(stringResource(R.string.download_new_count, fresh.size, Formatter.formatShortFileSize(context, fresh.sumOf { it.size }))) },
+                )
+            }
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
@@ -297,15 +331,7 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
                 Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
             }
             if (online && !state.loading && state.error == null && state.items.isNotEmpty()) {
-                if (fresh.isNotEmpty()) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            stringResource(R.string.download_new_count, fresh.size, Formatter.formatShortFileSize(context, fresh.sumOf { it.size })),
-                            Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-                        )
-                        TextButton(onClick = { startDownload { vm.downloadNew() } }) { Text(stringResource(R.string.download)) }
-                    }
-                } else {
+                if (fresh.isEmpty()) {
                     Text(stringResource(R.string.all_synced), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                 }
             }
@@ -330,7 +356,7 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
             PullToRefreshBox(isRefreshing = state.loading && online, onRefresh = { if (online) vm.load() }, modifier = Modifier.fillMaxSize()) {
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(110.dp),
-                    contentPadding = PaddingValues(4.dp),
+                    contentPadding = PaddingValues(start = 4.dp, top = 4.dp, end = 4.dp, bottom = if (showFab) 88.dp else 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.fillMaxSize(),
@@ -390,6 +416,9 @@ private fun Cell(item: CardItem, vm: GalleryViewModel, selected: Boolean, saved:
     val kind = stringResource(
         when (item.kind) { MediaKind.JPEG -> R.string.filter_jpeg; MediaKind.RAW -> R.string.filter_raw; MediaKind.VIDEO -> R.string.filter_video },
     )
+    val badge = stringResource(
+        when (item.kind) { MediaKind.JPEG -> R.string.badge_jpeg; MediaKind.RAW -> R.string.badge_raw; MediaKind.VIDEO -> R.string.badge_video },
+    )
     val cellLabel = "${item.filename}, $kind"
     val state = listOfNotNull(
         if (selected) stringResource(R.string.a11y_selected) else null,
@@ -411,7 +440,7 @@ private fun Cell(item: CardItem, vm: GalleryViewModel, selected: Boolean, saved:
             },
     ) {
         bitmap?.let { Image(it, null, Modifier.fillMaxSize().alpha(if (item.live) 1f else 0.5f), contentScale = ContentScale.Crop) }
-        Badge(kind.uppercase(), Modifier.align(Alignment.TopStart))
+        Badge(badge, Modifier.align(Alignment.TopStart))
         Text(
             item.filename,
             style = MaterialTheme.typography.labelSmall,
@@ -423,14 +452,14 @@ private fun Cell(item: CardItem, vm: GalleryViewModel, selected: Boolean, saved:
             CircularProgressIndicator(Modifier.align(Alignment.Center).size(24.dp), strokeWidth = 2.dp)
         }
         if (saved) {
-            Text(
-                "✓", color = Color.White, style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).clip(RoundedCornerShape(50)).background(Color(0xCC2E7D32)).padding(horizontal = 6.dp),
+            Icon(
+                painterResource(R.drawable.ic_check), stringResource(R.string.a11y_downloaded), tint = Color.White,
+                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).clip(CircleShape).background(Color(0xCC2E7D32)).padding(3.dp).size(14.dp),
             )
         }
         if (selected) {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)))
-            Text("✓", color = Color.White, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.align(Alignment.Center))
+            Icon(painterResource(R.drawable.ic_check), stringResource(R.string.a11y_selected), tint = Color.White, modifier = Modifier.align(Alignment.Center).size(40.dp))
         }
     }
 }
@@ -475,7 +504,8 @@ private fun PreviewPager(
                 Box(Modifier.weight(1f))
                 when {
                     savedUri != null -> {
-                        Text(stringResource(R.string.saved), color = Color.White, style = MaterialTheme.typography.labelLarge)
+                        Icon(painterResource(R.drawable.ic_check), null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Text(stringResource(R.string.saved), color = Color.White, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 4.dp))
                         TextButton(onClick = { onOpen(current, savedUri) }, colors = previewButtonColors()) { Text(stringResource(R.string.open)) }
                     }
                     row?.status == RowStatus.FAILED -> TextButton(onClick = { onRetry(current.key) }, colors = previewButtonColors()) { Text(stringResource(R.string.retry)) }
@@ -578,9 +608,9 @@ private fun PreviewPage(item: CardItem, vm: GalleryViewModel, savedUri: Uri?, on
                     )
                     if (item.kind == MediaKind.VIDEO) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                "▶", color = Color.White, style = MaterialTheme.typography.headlineLarge,
-                                modifier = Modifier.clip(CircleShape).background(Color(0x99000000)).padding(horizontal = 20.dp, vertical = 12.dp),
+                            Icon(
+                                painterResource(R.drawable.ic_play), null, tint = Color.White,
+                                modifier = Modifier.clip(CircleShape).background(Color(0x99000000)).padding(16.dp).size(32.dp),
                             )
                             if (savedUri != null) {
                                 TextButton(onClick = { onOpen(item, savedUri) }, colors = previewButtonColors()) { Text(stringResource(R.string.play)) }

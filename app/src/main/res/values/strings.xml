@@ -25,7 +25,7 @@
     <string name="download">Download</string>
     <string name="download_new">Download new</string>
     <string name="share">Share</string>
-    <string name="saved">Saved ✓</string>
+    <string name="saved">Saved</string>
     <string name="settings">Settings</string>
     <string name="cancel">Cancel</string>
     <string name="enable">Enable</string>
@@ -154,4 +154,11 @@
     <string name="ok">OK</string>
     <string name="auto_download">Download new photos automatically (honours \"Delete from camera after download\")</string>
     <string name="storage_permission_denied">Without storage permission nothing can be saved.</string>
+    <string name="badge_jpeg">JPEG</string>
+    <string name="badge_raw">RAW</string>
+    <string name="badge_video">VIDEO</string>
+    <string name="more_options">More options</string>
+    <string name="a11y_close_selection">Clear selection</string>
+    <string name="a11y_back_to_gallery">Back to gallery</string>
+    <string name="shutter">Take photo</string>
 </resources>

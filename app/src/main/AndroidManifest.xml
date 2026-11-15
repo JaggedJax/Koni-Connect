@@ -14,7 +14,7 @@
         tools:targetApi="33" />
 
     <!-- Optional: lists nearby Wi-Fi networks on the connect screen; requested only when the user asks -->
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" tools:ignore="CoarseFineLocation" />
 
     <!-- Saving photos on Android 8/9; API 29+ uses MediaStore without permission -->
     <uses-permission

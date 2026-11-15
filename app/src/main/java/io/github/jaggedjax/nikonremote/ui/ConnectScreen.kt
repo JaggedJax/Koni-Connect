@@ -309,7 +309,7 @@ private val SIGNAL = listOf("▂", "▂▄", "▂▄▆", "▂▄▆█")
 @Composable
 private fun stateText(state: ConnectionState): String = when (state) {
     ConnectionState.JoiningWifi -> stringResource(R.string.state_joining)
-    ConnectionState.WaitingForWifi -> stringResource(R.string.state_waiting)
+    is ConnectionState.WaitingForWifi -> stringResource(R.string.state_waiting)
     ConnectionState.Connecting -> stringResource(R.string.state_connecting)
     ConnectionState.FinishingPrevious -> stringResource(R.string.state_finishing_previous)
     is ConnectionState.Reconnecting -> stringResource(R.string.state_reconnecting, state.model)

@@ -519,8 +519,7 @@ install them through **Obtainium** right away.
 
 Results of a UX and reliability review of the app as it stands after Phase 10. Goal: a user
 turns the camera on, opens the app, taps once, and photos arrive on the phone without the
-connection falling over. **Status:** sections A (13.1), B (13.2–13.5), C (13.6–13.10), D (13.11–13.17) are implemented; the rest is
-still **to be implemented**. Not yet done within A/B: the illustrated first-run help (plain text
+connection falling over. **Status:** sections A (13.1), B (13.2–13.5), C (13.6–13.10), D (13.11–13.17), E (13.18–13.20) are implemented. Not yet done within A/B: the illustrated first-run help (plain text
 only), and the `ACCESS_LOCAL_NETWORK` request in 13.10, which waits for `targetSdk` 37.
 
 The review was done by reading the code, not on a camera. Where a cause is certain from the
@@ -844,6 +843,15 @@ buttons, including the ✓ badges.
   `Formatter.formatShortFileSize`.
 - README still says the app shows a placeholder screen; update the status section.
 - Optionally group RAW+JPEG pairs into one cell with a "RAW+JPEG" badge.
+
+**Section E status.** Implemented, not compiled on a camera or device:
+- 13.18: gallery top bar is a Remote icon button plus an overflow menu (Settings, Disconnect; Select all while selecting);
+  **Download N new (size)** is an extended FAB; Material-style vector icons with content descriptions replace the text
+  buttons and ✓ / ▶ glyphs.
+- 13.19: round shutter button fixed at the bottom with haptic feedback and a spinner while busy, Autofocus beside it;
+  live view sits outside the scrolling settings (full width in portrait, full height in landscape beside the settings);
+  "Couldn't focus" clears on the next action. Returning to the gallery already uses the event path (13.15).
+- 13.20: badge strings are in `strings.xml`, README status updated. Not done: grouping RAW+JPEG pairs into one cell (optional).
 
 ### Testing additions
 

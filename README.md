@@ -8,15 +8,15 @@ Intended for distribution on [F-Droid](https://f-droid.org): no ads, no tracking
 
 ## Status
 
-Early setup. The project builds and shows a placeholder screen; the PTP/IP protocol layer is
-being implemented. See the roadmap in **[docs/IMPLEMENTATION_GUIDE.md](docs/IMPLEMENTATION_GUIDE.md)**.
+Working app, developed against the Nikon D5300 (the latest UX and reliability phase has not yet been
+verified on a camera). See the roadmap in **[docs/IMPLEMENTATION_GUIDE.md](docs/IMPLEMENTATION_GUIDE.md)**.
 
-## Planned features
+## Features
 
-- Connect over the camera's Wi-Fi (PTP/IP) or a USB OTG cable
-- Browse the memory card with thumbnails and previews
-- Download JPEG / NEF / MOV files to the phone's gallery
-- Remote shutter, exposure settings, live view
+- Connect over the camera's Wi-Fi (PTP/IP) or a USB OTG cable, with saved cameras and automatic reconnect
+- Browse the memory card with thumbnails and previews (zoom, EXIF), with the gallery kept on screen when the link drops
+- Download JPEG / RAW / video to the phone's gallery through a persistent, resumable queue; optional auto-download
+- Remote shutter, autofocus, exposure settings and live view with touch focus
 
 ## Building
 
