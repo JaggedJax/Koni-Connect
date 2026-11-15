@@ -163,7 +163,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 _state.value = GalleryState(items = sorted(cached), loading = true)
                 try {
                     withContext(PtpPriority.LISTING) { list(c, serial, cached) }
-                    if (queue.prefs.autoDownload) downloadNew()
+                    if (queue.prefs.autoDownload) queue.enqueue(newItems(auto = true))
                     if (eventsDuringLoad) { eventsDuringLoad = false; load() }
                 } catch (e: CancellationException) {
                     throw e
@@ -250,7 +250,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         eventsApplied = true
         queue.offerListing(c, listOf(item), false)
         withContext(Dispatchers.IO) { db.merge(c.deviceInfo.serialNumber, listOf(item)) }
-        if (queue.prefs.autoDownload && queue.prefs.accepts(item) && item.key !in queue.downloaded.value) queue.enqueue(listOf(item))
+        if (queue.prefs.autoDownload && queue.prefs.acceptsAuto(item) && item.key !in queue.downloaded.value) queue.enqueue(listOf(item))
     }
 
     private suspend fun removeObject(c: PtpIpClient, handle: Long) {
@@ -292,8 +292,10 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Live items not saved yet that match the file-type option. */
-    fun newItems(saved: Set<String> = queue.downloaded.value): List<CardItem> =
-        _state.value.items.filter { it.live && it.key !in saved && queue.prefs.accepts(it) }
+    fun newItems(saved: Set<String> = queue.downloaded.value, auto: Boolean = false): List<CardItem> =
+        _state.value.items.filter {
+            it.live && it.key !in saved && (if (auto) queue.prefs.acceptsAuto(it) else queue.prefs.accepts(it))
+        }
 
     fun downloadNew() = queue.enqueue(newItems())
 
