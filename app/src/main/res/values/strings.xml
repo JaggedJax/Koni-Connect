@@ -11,7 +11,6 @@
     <string name="state_connected">Connected: %1$s (serial %2$s)</string>
     <string name="state_disconnected">Disconnected</string>
     <string name="selected_count">%1$d selected</string>
-    <string name="clear_selection">Clear</string>
     <string name="loading_card">Reading card… %1$d / %2$d</string>
     <string name="retry">Retry</string>
     <string name="no_photos">No photos found on the card.</string>
@@ -23,7 +22,6 @@
     <string name="no_preview">No preview available</string>
     <string name="filter_new">Not downloaded</string>
     <string name="download">Download</string>
-    <string name="download_new">Download new</string>
     <string name="share">Share</string>
     <string name="saved">Saved</string>
     <string name="settings">Settings</string>
@@ -55,12 +53,10 @@
     <string name="banner_disconnected">%1$s disconnected</string>
     <string name="reconnect">Reconnect</string>
     <string name="remote">Remote</string>
-    <string name="gallery">Gallery</string>
     <string name="autofocus">Autofocus</string>
     <string name="live_view">Live view</string>
     <string name="live_view_start">Start live view</string>
     <string name="live_view_stop">Stop live view</string>
-    <string name="shoot">Shoot</string>
     <string name="focus_failed">Couldn\'t focus</string>
     <string name="no_settings">No adjustable settings reported by the camera.</string>
     <string name="section_downloads">Downloads</string>
