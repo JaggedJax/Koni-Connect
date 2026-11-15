@@ -155,6 +155,10 @@
     <string name="auto_download">Download new photos automatically (honours \"Delete from camera after download\")</string>
     <string name="auto_download_since">Only photos taken on or after (optional)</string>
     <string name="auto_download_since_hint">YYYY-MM-DD. Leave empty to download everything.</string>
+    <string name="read_permission_denied">Without photo access, files saved earlier cannot be detected and may be downloaded again.</string>
+    <string name="detect_saved">Detect previously saved files</string>
+    <string name="detect_saved_hint">Allow photo access so files saved before a reinstall are skipped instead of downloaded again.</string>
+    <string name="detect_saved_granted">Photo access is allowed.</string>
     <string name="storage_permission_denied">Without storage permission nothing can be saved.</string>
     <string name="badge_jpeg">JPEG</string>
     <string name="badge_raw">RAW</string>

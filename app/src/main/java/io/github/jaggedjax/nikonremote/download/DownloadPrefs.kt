@@ -39,11 +39,6 @@ class DownloadPrefs(context: Context) {
         get() = runCatching { LocalDate.parse(prefs.getString(KEY_AUTO_SINCE, null) ?: "") }.getOrNull()
         set(v) = prefs.edit().putString(KEY_AUTO_SINCE, v?.toString()).apply()
 
-    /** True once media read access has been requested (used to detect files saved by an earlier install). */
-    var readAsked: Boolean
-        get() = prefs.getBoolean("read_asked", false)
-        set(v) = prefs.edit().putBoolean("read_asked", v).apply()
-
     /** True once the notification permission rationale has been shown. */
     var notificationsAsked: Boolean
         get() = prefs.getBoolean(KEY_NOTIF_ASKED, false)

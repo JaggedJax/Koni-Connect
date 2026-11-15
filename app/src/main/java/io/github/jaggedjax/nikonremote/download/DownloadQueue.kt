@@ -395,12 +395,12 @@ class DownloadQueue(
 
     private suspend fun finishSaved(job: Task, item: CardItem, serial: String, uri: Uri, skipped: Boolean) {
         withContext(Dispatchers.IO) { db.markDownloaded(serial, item.key, uri.toString()) }
-        val savedSize = withContext(Dispatchers.IO) { saver.sizeOf(uri) }
+        val savedSize = if (skipped) -1L else withContext(Dispatchers.IO) { saver.sizeOf(uri) }
         uris[item.key] = uri.toString()
         _downloaded.update { it + item.key }
         _state.update { it.copy(completed = it.completed + 1, lastSaved = uri.toString()) }
         complete(job, uri)
-        if (prefs.deleteAfter && job.fromBulk) {
+        if (prefs.deleteAfter && job.fromBulk && !skipped) {
             if (savedSize == item.size) deleteFromCamera(item)
             else AppLog.add("Not deleting ${item.filename}: saved $savedSize bytes, camera has ${item.size}")
         }

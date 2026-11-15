@@ -178,23 +178,15 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
     }
     // Read access is optional: it only lets the queue see files from an earlier install and skip them.
     var afterRead by remember { mutableStateOf<(() -> Unit)?>(null) }
-    val readPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+    val readPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
         val action = afterRead
         afterRead = null
+        if (!MediaSaver.hasReadAccess(context)) say(R.string.read_permission_denied)
         action?.invoke()
     }
     fun withRead(action: () -> Unit) {
-        val perms = when {
-            Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-            else -> emptyArray()
-        }
-        val missing = perms.any { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
-        if (missing && !vm.queue.prefs.readAsked) {
-            vm.queue.prefs.readAsked = true
-            afterRead = action
-            readPermission.launch(perms)
-        } else action()
+        if (MediaSaver.hasReadAccess(context)) action()
+        else { afterRead = action; readPermission.launch(MediaSaver.readPermissions()) }
     }
     fun startDownload(action: () -> Unit) = withStorage { withRead { ensureNotifications(); action() } }
     if (rationale) {
