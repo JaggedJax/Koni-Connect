@@ -83,6 +83,26 @@ class MediaSaver(private val context: Context, private val folder: () -> String 
         )
     }
 
+    /** URI of an identical file (name, folder and size) already saved, e.g. by an earlier install; null if none or not visible. */
+    fun findExisting(item: CardItem): Uri? = runCatching {
+        val video = item.kind == MediaKind.VIDEO
+        val collection = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val (sel, args) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val rel = (if (video) "Movies/" else "Pictures/") + folder().trim('/') + "/"
+            "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.SIZE}=?" to
+                arrayOf(item.filename, rel, item.size.toString())
+        } else {
+            @Suppress("DEPRECATION")
+            val root = Environment.getExternalStoragePublicDirectory(if (video) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES)
+            @Suppress("DEPRECATION")
+            "${MediaStore.MediaColumns.DATA}=? AND ${MediaStore.MediaColumns.SIZE}=?" to
+                arrayOf(File(File(root, folder()), item.filename).absolutePath, item.size.toString())
+        }
+        resolver.query(collection, arrayOf(MediaStore.MediaColumns._ID), sel, args, null)?.use { c ->
+            if (c.moveToFirst()) android.content.ContentUris.withAppendedId(collection, c.getLong(0)) else null
+        }
+    }.getOrNull()
+
     /** Size in bytes of a saved entry, or -1 if it cannot be read. */
     fun sizeOf(uri: Uri): Long = runCatching {
         if (uri.scheme == "file") return@runCatching File(uri.path!!).length()
