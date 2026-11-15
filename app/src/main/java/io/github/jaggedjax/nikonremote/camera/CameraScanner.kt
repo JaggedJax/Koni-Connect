@@ -33,7 +33,7 @@ class CameraScanner(private val context: Context) {
     val results: StateFlow<List<NearbyNetwork>> = _results.asStateFlow()
 
     val locationEnabled: Boolean
-        get() = context.getSystemService(LocationManager::class.java)?.isLocationEnabled == true
+        get() = context.getSystemService(LocationManager::class.java)?.let { androidx.core.location.LocationManagerCompat.isLocationEnabled(it) } == true
 
     @SuppressLint("MissingPermission")
     fun start(savedSsid: String) {

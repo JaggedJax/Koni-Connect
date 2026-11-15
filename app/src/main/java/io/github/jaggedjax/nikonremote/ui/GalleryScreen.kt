@@ -152,7 +152,8 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    fun say(res: Int) { scope.launch { snackbar.showSnackbar(context.getString(res)) } }
+    val resources = androidx.compose.ui.platform.LocalResources.current
+    fun say(res: Int) { scope.launch { snackbar.showSnackbar(resources.getString(res)) } }
     var sharing by remember { mutableStateOf(false) }
     var shareError by remember { mutableStateOf<Int?>(null) }
 
