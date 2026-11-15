@@ -150,9 +150,18 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         val serial = c.deviceInfo.serialNumber
         if (thumbsSerial != serial) {
             thumbsSerial = serial
-            thumbs = ThumbnailStore(getApplication<Application>().cacheDir, serial) {
-                (manager.client ?: throw IllegalStateException("Camera disconnected")).session.getThumb(it.handle)
-            }
+            thumbs = ThumbnailStore(
+                getApplication<Application>().cacheDir, serial,
+                fetch = { (manager.client ?: throw IllegalStateException("Camera disconnected")).session.getThumb(it.handle) },
+                fetchOrientation = { item ->
+                    runCatching {
+                        val head = (manager.client ?: return@runCatching 1).session
+                            .getPartialObject(item.handle, 0, minOf(64 * 1024L, item.size))
+                        android.media.ExifInterface(head.inputStream())
+                            .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)
+                    }.getOrDefault(1)
+                },
+            )
         }
         previews = PreviewLoader(c.camera, c.session) { it in c.deviceInfo.operationsSupported }
         eventsApplied = false
