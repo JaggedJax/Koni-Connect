@@ -19,6 +19,8 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            // Reproducible builds: no git commit hash in the APK
+            vcsInfo.include = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         debug {

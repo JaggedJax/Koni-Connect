@@ -3,7 +3,7 @@ package io.github.jaggedjax.nikonremote.ptp
 import kotlinx.coroutines.runBlocking
 
 /**
- * Desktop smoke test (Phase 3.7). With the laptop on the camera's Wi-Fi:
+ * Desktop smoke test. With the laptop on the camera's Wi-Fi:
  *   ./gradlew :ptp:smokeTest [-Pcamera=192.168.1.1]
  */
 fun main(args: Array<String>) = runBlocking {

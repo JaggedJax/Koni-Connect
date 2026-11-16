@@ -1,12 +1,32 @@
-Nikon Remote is a free and open-source companion app for Nikon DSLR cameras with built-in Wi-Fi (developed against the D5300).
+Nikon Remote is a free and open-source companion app for Nikon DSLR cameras. Browse the memory card, copy photos and videos to your phone, and shoot remotely with live view, over the camera's built-in Wi-Fi or a USB OTG cable.
 
-<b>Features</b>
+<b>Connecting</b>
 <ul>
-<li>Connect to the camera's Wi-Fi access point (PTP/IP) or via a USB OTG cable</li>
-<li>Browse photos on the memory card with thumbnails</li>
-<li>Download JPEG, NEF (RAW) and video files to your phone</li>
-<li>Remote shutter release and live view</li>
-<li>Change exposure settings remotely</li>
+<li>Wi-Fi (PTP/IP) to the camera's access point, or a USB OTG cable</li>
+<li>Find nearby cameras and join their network from the app</li>
+<li>Remembers your camera and reconnects automatically when it wakes</li>
 </ul>
 
-No ads, no tracking, no Google services. Not affiliated with or endorsed by Nikon Corporation.
+<b>Browsing and downloading</b>
+<ul>
+<li>Gallery of the memory card with thumbnails, grouped by day, filtered by JPEG, RAW or video</li>
+<li>Full-screen preview with zoom and EXIF details</li>
+<li>Download JPEG, NEF (RAW) and video to the phone's gallery through a resumable queue</li>
+<li>"Download new" skips files already on the phone; optional auto-download on connect</li>
+<li>Downloads pictures marked on the camera with "Select to send to smart device"</li>
+<li>Optional delete from camera after download</li>
+</ul>
+
+<b>Remote shooting</b>
+<ul>
+<li>Remote shutter and autofocus</li>
+<li>Live view with touch-to-focus</li>
+<li>Exposure mode, aperture, shutter speed, ISO, exposure compensation, white balance and focus mode</li>
+</ul>
+
+<b>Supported cameras</b>
+Tested on the D5300. Other cameras with Nikon's Wireless Mobile Utility Wi-Fi (D5500, D7200, D750, and D3200, D3300, D5200, D7100, D600, D610 with the WU-1a/WU-1b adapter) are expected to work. SnapBridge models (D3400, D5600, D7500, D850, Z series and later) are not supported over Wi-Fi, but may work over USB.
+
+No ads, no tracking, no accounts, no Google services. The app talks only to your camera.
+
+Not affiliated with or endorsed by Nikon Corporation.
