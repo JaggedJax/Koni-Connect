@@ -60,6 +60,7 @@ fun SettingsScreen(app: AppPrefs, downloads: DownloadPrefs, onBack: () -> Unit) 
     var mode by remember { mutableStateOf(downloads.mode) }
     var delete by remember { mutableStateOf(downloads.deleteAfter) }
     var autoDownload by remember { mutableStateOf(downloads.autoDownload) }
+    var cameraSelected by remember { mutableStateOf(downloads.cameraSelected) }
     var autoSince by remember { mutableStateOf(downloads.autoSince?.toString().orEmpty()) }
     var confirm by remember { mutableStateOf(false) }
     var folder by remember { mutableStateOf(downloads.folder) }
@@ -107,6 +108,8 @@ fun SettingsScreen(app: AppPrefs, downloads: DownloadPrefs, onBack: () -> Unit) 
                     ),
                 ) { mode = m; downloads.mode = m }
             }
+            SwitchRow(R.string.camera_selected, cameraSelected) { cameraSelected = it; downloads.cameraSelected = it }
+            Text(stringResource(R.string.camera_selected_hint), style = MaterialTheme.typography.bodySmall)
             SwitchRow(R.string.auto_download, autoDownload) {
                 autoDownload = it; downloads.autoDownload = it
                 if (it && !readAccess) readPermission.launch(MediaSaver.readPermissions())

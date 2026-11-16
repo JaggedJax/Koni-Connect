@@ -75,6 +75,13 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     /** Set when the card changed while a listing was running, or an event updated the list in place. */
     private var eventsDuringLoad = false
     private var eventsApplied = false
+    private var refusalLoggedFor: PtpIpClient? = null
+
+    // Camera-selected handles last seen on [selectionClient], and what each resolved to (null = not a photo).
+    private var selectionClient: PtpIpClient? = null
+    private var selectionHandles: List<Long>? = null
+    private val selectionItems = HashMap<Long, CardItem?>()
+    private var selectionBusy = false
 
     init {
         // Keep the queue and auto-download moving without the gallery on screen, and follow card events.
@@ -83,7 +90,10 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 val c = manager.client
                 if (st !is ConnectionState.Connected || c == null) return@collectLatest
                 queue.attach(c.deviceInfo.serialNumber)
-                if (c !== client && (queue.hasPending() || queue.prefs.autoDownload)) load()
+                if (c !== client) {
+                    if (queue.hasPending() || queue.prefs.autoDownload) load()
+                    else viewModelScope.launch { fetchCameraSelected(c) }
+                }
                 c.events.collect { handleEvent(c, it) }
             }
         }
@@ -109,6 +119,8 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         while (manager.client === c) {
             try {
                 _status.value = readStatus(c)
+                // Marks made while connected may raise no event (verify), so look again here.
+                if (!_state.value.loading) fetchCameraSelected(c)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -172,6 +184,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 val cached = withContext(Dispatchers.IO) { db.load(serial) }
                 _state.value = GalleryState(items = sorted(cached), loading = true)
                 try {
+                    fetchCameraSelected(c)
                     withContext(PtpPriority.LISTING) { list(c, serial, cached) }
                     if (queue.prefs.autoDownload) queue.enqueue(newItems(auto = true))
                     if (eventsDuringLoad) { eventsDuringLoad = false; load() }
@@ -182,6 +195,51 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                     _state.update { it.copy(loading = false, error = errorMessage(e)) }
                 }
             }
+        }
+    }
+
+    /**
+     * Queues the pictures marked on the camera ("Select to send to smart device") ahead of everything else.
+     * Only a changed set of marks is resolved and handed to the queue.
+     */
+    private suspend fun fetchCameraSelected(c: PtpIpClient) {
+        if (!queue.prefs.cameraSelected) { selectionHandles = null; return }
+        if (manager.client !== c || selectionBusy) return
+        selectionBusy = true
+        try {
+            if (selectionClient !== c) { selectionClient = c; selectionHandles = null; selectionItems.clear() }
+            val handles = withContext(Dispatchers.IO + PtpPriority.DOWNLOAD) { c.camera.getTransferList() }
+            c.camera.transferListRefused?.let { code ->
+                if (refusalLoggedFor !== c) {
+                    refusalLoggedFor = c
+                    AppLog.add(
+                        "GetTransferList refused: 0x%04X (listed as supported: %s)"
+                            .format(code, OpCode.NIKON_GET_TRANSFER_LIST in c.deviceInfo.operationsSupported),
+                    )
+                }
+            }
+            if (handles == selectionHandles) return
+            if (handles.isEmpty()) { selectionHandles = handles; return }
+            val browser = CardBrowser(c.session)
+            for (h in handles) {
+                if (h in selectionItems) continue
+                selectionItems[h] = try {
+                    withContext(Dispatchers.IO + PtpPriority.DOWNLOAD) { browser.item(h) }
+                } catch (e: PtpResponseException) {
+                    AppLog.add("Skipping camera-selected object 0x${h.toString(16)}: $e")
+                    null
+                }
+            }
+            val items = handles.mapNotNull { selectionItems[it] }
+            AppLog.add("Camera has ${handles.size} selected for sending, ${items.size} usable")
+            queue.enqueueFromCamera(c, items)
+            selectionHandles = handles
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.add("Checking camera-selected photos failed: $e")
+        } finally {
+            selectionBusy = false
         }
     }
 

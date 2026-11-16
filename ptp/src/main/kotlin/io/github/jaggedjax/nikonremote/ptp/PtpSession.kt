@@ -55,7 +55,7 @@ open class PtpSession(private val transport: PtpTransport, private val sessionId
             }
         }
         if (res.responseCode != ResponseCode.OK) {
-            logger?.invoke("PTP op 0x%04X failed, response 0x%04X".format(op.code, res.responseCode))
+            if (res.responseCode != ResponseCode.NIKON_NO_TRANSFER_LIST) logger?.invoke("PTP op 0x%04X failed, response 0x%04X".format(op.code, res.responseCode))
             throw PtpResponseException(res.responseCode, op.code)
         }
         return res
@@ -141,6 +141,7 @@ open class PtpSession(private val transport: PtpTransport, private val sessionId
             OpCode.GET_OBJECT_INFO, OpCode.GET_THUMB, OpCode.GET_PARTIAL_OBJECT, OpCode.NIKON_GET_PARTIAL_OBJECT_EX,
             OpCode.GET_STORAGE_IDS, OpCode.GET_STORAGE_INFO, OpCode.GET_OBJECT_HANDLES,
             OpCode.GET_DEVICE_PROP_DESC, OpCode.NIKON_GET_LARGE_THUMB, OpCode.GET_OBJECT_PROP_LIST,
+            OpCode.NIKON_GET_TRANSFER_LIST,
         )
 
         /** Receives a one-line description of each failed operation; set by the app to feed its log. */

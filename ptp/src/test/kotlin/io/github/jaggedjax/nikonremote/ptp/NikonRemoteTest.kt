@@ -58,4 +58,53 @@ class NikonRemoteTest {
         NikonCamera(PtpSession(t)).startLiveView()
         assertEquals(listOf(OpCode.NIKON_START_LIVE_VIEW, OpCode.NIKON_DEVICE_READY), t.ops.map { it.code })
     }
+
+    private fun handles(vararg h: Long): ByteArray {
+        val w = PtpWriter().u32(h.size.toLong())
+        h.forEach { w.u32(it) }
+        return w.toByteArray()
+    }
+
+    @Test fun transferListReturnsHandles() = runTest {
+        val t = ScriptedTransport { PtpResult(ResponseCode.OK, data = handles(0x10L, 0x2AL, 0xFFFF0001L)) }
+        assertEquals(listOf(0x10L, 0x2AL, 0xFFFF0001L), NikonCamera(PtpSession(t)).getTransferList())
+        assertEquals(OpCode.NIKON_GET_TRANSFER_LIST, t.ops.single().code)
+    }
+
+    @Test fun transferListEmpty() = runTest {
+        val t = ScriptedTransport { PtpResult(ResponseCode.OK, data = handles()) }
+        assertEquals(emptyList(), NikonCamera(PtpSession(t)).getTransferList())
+    }
+
+    @Test fun noTransferListIsNotARefusal() = runTest {
+        val t = ScriptedTransport { PtpResult(ResponseCode.NIKON_NO_TRANSFER_LIST) }
+        val cam = NikonCamera(PtpSession(t))
+        assertEquals(emptyList(), cam.getTransferList())
+        assertEquals(emptyList(), cam.getTransferList())
+        assertEquals(null, cam.transferListRefused)
+        assertEquals(2, t.ops.size)
+    }
+
+    @Test fun unsupportedTransferListIsRemembered() = runTest {
+        val t = ScriptedTransport { PtpResult(ResponseCode.OPERATION_NOT_SUPPORTED) }
+        val cam = NikonCamera(PtpSession(t))
+        assertEquals(emptyList(), cam.getTransferList())
+        assertEquals(emptyList(), cam.getTransferList())
+        assertEquals(ResponseCode.OPERATION_NOT_SUPPORTED, cam.transferListRefused)
+        assertEquals(1, t.ops.size)
+    }
+
+    @Test fun acquisitionNotifications() = runTest {
+        val t = ScriptedTransport { PtpResult(ResponseCode.OK) }
+        val cam = NikonCamera(PtpSession(t))
+        cam.notifyAcquisitionStart(7)
+        cam.notifyAcquisitionEnd(7)
+        assertEquals(
+            listOf(
+                PtpOperation(OpCode.NIKON_NOTIFY_FILE_ACQUISITION_START, listOf(7L)),
+                PtpOperation(OpCode.NIKON_NOTIFY_FILE_ACQUISITION_END, listOf(7L)),
+            ),
+            t.ops,
+        )
+    }
 }
