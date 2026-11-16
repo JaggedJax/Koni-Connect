@@ -75,6 +75,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     /** Set when the card changed while a listing was running, or an event updated the list in place. */
     private var eventsDuringLoad = false
     private var eventsApplied = false
+    private var refusalLoggedFor: PtpIpClient? = null
 
     init {
         // Keep the queue and auto-download moving without the gallery on screen, and follow card events.
@@ -83,7 +84,10 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 val c = manager.client
                 if (st !is ConnectionState.Connected || c == null) return@collectLatest
                 queue.attach(c.deviceInfo.serialNumber)
-                if (c !== client && (queue.hasPending() || queue.prefs.autoDownload)) load()
+                if (c !== client) {
+                    if (queue.hasPending() || queue.prefs.autoDownload) load()
+                    else viewModelScope.launch { fetchCameraSelected(c) }
+                }
                 c.events.collect { handleEvent(c, it) }
             }
         }
@@ -109,6 +113,8 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         while (manager.client === c) {
             try {
                 _status.value = readStatus(c)
+                // Marks made while connected may raise no event (verify), so look again here.
+                if (!_state.value.loading) fetchCameraSelected(c)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -172,6 +178,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 val cached = withContext(Dispatchers.IO) { db.load(serial) }
                 _state.value = GalleryState(items = sorted(cached), loading = true)
                 try {
+                    fetchCameraSelected(c)
                     withContext(PtpPriority.LISTING) { list(c, serial, cached) }
                     if (queue.prefs.autoDownload) queue.enqueue(newItems(auto = true))
                     if (eventsDuringLoad) { eventsDuringLoad = false; load() }
@@ -182,6 +189,44 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                     _state.update { it.copy(loading = false, error = errorMessage(e)) }
                 }
             }
+        }
+    }
+
+    /** Queues the pictures marked on the camera ("Select to send to smart device") ahead of everything else. */
+    private suspend fun fetchCameraSelected(c: PtpIpClient) {
+        if (!queue.prefs.cameraSelected || manager.client !== c) return
+        try {
+            withContext(Dispatchers.IO + PtpPriority.DOWNLOAD) {
+                val handles = c.camera.getTransferList()
+                c.camera.transferListRefused?.let { code ->
+                    if (refusalLoggedFor !== c) {
+                        refusalLoggedFor = c
+                        AppLog.add(
+                            "GetTransferList refused: 0x%04X (listed as supported: %s)"
+                                .format(code, OpCode.NIKON_GET_TRANSFER_LIST in c.deviceInfo.operationsSupported),
+                        )
+                    }
+                }
+                if (handles.isEmpty()) return@withContext
+                val browser = CardBrowser(c.session)
+                val items = handles.mapNotNull { h ->
+                    try {
+                        browser.item(h)
+                    } catch (e: PtpResponseException) {
+                        AppLog.add("Skipping camera-selected object 0x${h.toString(16)}: $e")
+                        null
+                    }
+                }
+                AppLog.add("Camera has ${handles.size} selected for sending, ${items.size} usable")
+                withContext(Dispatchers.Main) {
+                    queue.offerListing(c, items, false)
+                    queue.enqueueFromCamera(items)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.add("Checking camera-selected photos failed: $e")
         }
     }
 

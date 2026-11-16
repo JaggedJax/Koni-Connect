@@ -26,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.jaggedjax.nikonremote.R
@@ -53,6 +54,10 @@ fun SyncBar(queue: DownloadQueue, modifier: Modifier = Modifier) {
             Column(Modifier.weight(1f)) {
                 when {
                     dl.active -> {
+                        if (dl.fromCamera > 0) Text(
+                            pluralStringResource(R.plurals.sync_from_camera, dl.fromCamera, dl.fromCamera),
+                            style = MaterialTheme.typography.labelMedium, maxLines = 1,
+                        )
                         Text(
                             stringResource(R.string.sync_file_progress, dl.current ?: "", dl.completed + 1, dl.completed + dl.queued + 1),
                             style = MaterialTheme.typography.bodyMedium, maxLines = 1,

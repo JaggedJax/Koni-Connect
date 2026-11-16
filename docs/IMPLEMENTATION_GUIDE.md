@@ -878,10 +878,10 @@ itself; and every checklist item above passes on the D5300.
 
 ## Phase 14 — Photos selected on the camera ("Select to send to smart device")
 
-**Feasible: yes, on the D5300 generation.** Not implemented yet. The opcodes below are not in
-libgphoto2; they come from the Airnef source (`mtpdef.py`, `airnefcmd.py`), which downloads
-camera-selected pictures from Nikon bodies over the same PTP/IP link this app uses. Nothing here
-has been tried on the D5300.
+**Feasible: yes, on the D5300 generation.** Implemented (14.3, 14.4 without the P2 extras); the
+14.5 checks are still open. The opcodes below are not in libgphoto2; they come from the Airnef
+source (`mtpdef.py`, `airnefcmd.py`), which downloads camera-selected pictures from Nikon bodies
+over the same PTP/IP link this app uses. Nothing here has been tried on the D5300.
 
 **14.1 How the feature works.** On the camera the user marks pictures in *Playback menu → Select
 to send to smart device*, or with the *i* button during playback (*Select to send to smart
@@ -934,7 +934,7 @@ the marked pictures without a tap on the phone.
 - **Setting.** Settings → **Download photos selected on the camera**, on by default (the user
   already chose on the camera). It is independent of auto-download (13.17); with both on, enqueue
   the camera-selected files first.
-- **UI.** `SyncBar` says "Downloading 5 photos selected on the camera". Optional (P2): a small
+- **UI.** `SyncBar` says "Downloading 5 photos selected on the camera". Optional (P2, not done): a small
   "send" badge on marked cells and a "Selected on camera" filter; with the setting off, a
   snackbar "5 photos are selected on the camera · **Download**" replaces WMU's dialog.
 - **Background.** The foreground service and background grace (13.7) already keep the session

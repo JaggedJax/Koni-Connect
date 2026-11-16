@@ -55,6 +55,8 @@ data class DownloadState(
     val failedFiles: Int = 0,
     /** Bytes of the files still to come (including the current one). */
     val bytesPending: Long = 0,
+    /** Files still to come (including the current one) that were selected on the camera. */
+    val fromCamera: Int = 0,
     /** Files are waiting but nothing is transferring (camera away, or stopped on an error). */
     val paused: Boolean = false,
     /** URI of the file saved last, for the notification's Open action. */
@@ -82,13 +84,15 @@ class DownloadQueue(
 ) {
     /**
      * [fromBulk] tasks came from a bulk/selection download and may delete from the card afterwards; share and
-     * preview downloads never do. A task with a [result] is awaited by someone and is not persisted or retried.
+     * preview downloads never do. [fromCamera] tasks were marked on the camera: the camera is told when they start
+     * and finish, which clears the mark. A task with a [result] is awaited by someone and is not persisted or retried.
      */
     private class Task(
         val key: String,
         val filename: String,
         val size: Long,
-        val fromBulk: Boolean,
+        var fromBulk: Boolean,
+        var fromCamera: Boolean = false,
         var attempts: Int = 0,
         var lastError: String? = null,
         var failed: Boolean = false,
@@ -151,7 +155,7 @@ class DownloadQueue(
             if (r.key in saved || tasks.any { t -> t.key == r.key }) continue
             tasks += Task(
                 r.key, r.key.substringBefore('|'), r.key.substringAfter('|').substringBefore('|').toLongOrNull() ?: 0,
-                r.fromBulk, r.attempts, r.lastError, r.state == QUEUE_FAILED,
+                r.fromBulk, r.fromCamera, r.attempts, r.lastError, r.state == QUEUE_FAILED,
             )
         }
         publish()
@@ -189,6 +193,45 @@ class DownloadQueue(
             }
             val task = Task(item.key, item.filename, item.size, bulk)
             if (front) tasks.add(at++, task) else tasks += task
+            persist(task)
+            changed = true
+        }
+        if (!changed) return
+        _state.update { it.copy(error = null) }
+        publish()
+        start()
+    }
+
+    /**
+     * Queues pictures marked on the camera ahead of other files, whatever the file-type option, and never deletes
+     * them afterwards. Ones already saved only get their mark cleared.
+     */
+    fun enqueueFromCamera(items: List<CardItem>) {
+        var changed = false
+        // Behind any file someone is waiting on (preview, share).
+        var at = tasks.indexOfFirst { it.result == null }.let { if (it < 0) tasks.size else it }
+        for (item in items) {
+            if (!item.live) continue
+            if (item.key in _downloaded.value) {
+                scope.launch { notifyCamera(item, start = false) }
+                continue
+            }
+            live[item.key] = item
+            val existing = tasks.firstOrNull { it.key == item.key }
+            if (existing != null) {
+                if (existing.failed) { existing.failed = false; existing.attempts = 0; existing.lastError = null }
+                existing.fromCamera = true
+                existing.fromBulk = false
+                if (existing.result == null) {
+                    if (tasks.indexOf(existing) < at) at--
+                    tasks.remove(existing); tasks.add(at++, existing)
+                }
+                persist(existing)
+                changed = true
+                continue
+            }
+            val task = Task(item.key, item.filename, item.size, fromBulk = false, fromCamera = true)
+            tasks.add(at++, task)
             persist(task)
             changed = true
         }
@@ -318,7 +361,11 @@ class DownloadQueue(
 
     private suspend fun process(job: Task) {
         val item = live[job.key] ?: return
-        uris[job.key]?.let { complete(job, Uri.parse(it)); return }
+        uris[job.key]?.let {
+            if (job.fromCamera) notifyCamera(item, start = false)
+            complete(job, Uri.parse(it))
+            return
+        }
         activeKey = job.key
         _state.update { it.copy(current = item.filename, currentKey = item.key, done = 0, total = item.size) }
         publish()
@@ -335,7 +382,7 @@ class DownloadQueue(
                     return
                 }
             }
-            val priority = if (job.fromBulk) PtpPriority.DOWNLOAD else PtpPriority.THUMBNAIL
+            val priority = if (job.fromBulk || job.fromCamera) PtpPriority.DOWNLOAD else PtpPriority.THUMBNAIL
             val uri = withContext(Dispatchers.IO + priority) {
                 // Handles change between sessions: confirm this one is still the same file.
                 val info = try {
@@ -344,6 +391,7 @@ class DownloadQueue(
                     null
                 }
                 if (info == null || info.filename != item.filename || info.compressedSize != item.size) return@withContext null
+                if (job.fromCamera) notifyCamera(item, start = true)
                 val part = partialFile(serial, item)
                 // Bytes already on disk from an interrupted attempt are kept and continued.
                 var have = if (part.exists()) part.length() else 0L
@@ -400,7 +448,8 @@ class DownloadQueue(
         _downloaded.update { it + item.key }
         _state.update { it.copy(completed = it.completed + 1, lastSaved = uri.toString()) }
         complete(job, uri)
-        if (prefs.deleteAfter && job.fromBulk && !skipped) {
+        if (job.fromCamera) notifyCamera(item, start = false)
+        if (prefs.deleteAfter && job.fromBulk && !job.fromCamera && !skipped) {
             if (savedSize == item.size) deleteFromCamera(item)
             else AppLog.add("Not deleting ${item.filename}: saved $savedSize bytes, camera has ${item.size}")
         }
@@ -456,7 +505,7 @@ class DownloadQueue(
     private fun persist(job: Task) {
         val s = serial ?: return
         if (job.result != null) return
-        val rec = QueueRecord(job.key, if (job.failed) QUEUE_FAILED else QUEUE_PENDING, job.attempts, job.lastError, job.fromBulk)
+        val rec = QueueRecord(job.key, if (job.failed) QUEUE_FAILED else QUEUE_PENDING, job.attempts, job.lastError, job.fromBulk, job.fromCamera)
         dbScope.launch { db.saveQueued(s, rec) }
     }
 
@@ -475,6 +524,7 @@ class DownloadQueue(
                 queued = waiting.size - (if (activeNow != null) 1 else 0),
                 failedFiles = tasks.count { t -> t.failed },
                 bytesPending = waiting.sumOf { t -> t.size },
+                fromCamera = waiting.count { t -> t.fromCamera },
                 paused = worker?.isActive != true && waiting.isNotEmpty(),
             )
         }
@@ -499,6 +549,21 @@ class DownloadQueue(
     private fun prunePartials() {
         val cutoff = System.currentTimeMillis() - 7L * 24 * 3600 * 1000
         File(app.filesDir, "partial").listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+    }
+
+    /** Start (0x9409) or End (0x940A, clears the mark) for a camera-selected file; a failure never fails the download. */
+    private suspend fun notifyCamera(item: CardItem, start: Boolean) {
+        val camera = manager.client?.camera ?: return
+        try {
+            withContext(Dispatchers.IO + PtpPriority.DOWNLOAD) {
+                if (start) camera.notifyAcquisitionStart(item.handle) else camera.notifyAcquisitionEnd(item.handle)
+            }
+            if (!start) AppLog.add("Cleared camera selection: ${item.filename}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.add("Acquisition ${if (start) "start" else "end"} not accepted for ${item.filename}: $e")
+        }
     }
 
     private suspend fun deleteFromCamera(item: CardItem) {

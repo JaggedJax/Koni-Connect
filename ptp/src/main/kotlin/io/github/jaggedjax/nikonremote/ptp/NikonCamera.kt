@@ -5,6 +5,38 @@ import kotlinx.coroutines.delay
 /** Nikon vendor-extension helpers on top of a [PtpSession]. */
 class NikonCamera(val session: PtpSession) {
 
+    /** Response code of a GetTransferList refusal; once set the list is not asked for again this session. */
+    @Volatile
+    var transferListRefused: Int? = null
+        private set
+
+    /**
+     * Handles of the pictures marked on the camera with "Select to send to smart device" (0x9408).
+     * Empty when nothing is marked or the camera refuses; only a transport error throws.
+     */
+    suspend fun getTransferList(): List<Long> {
+        if (transferListRefused != null) return emptyList()
+        val res = try {
+            session.transact(OpCode.NIKON_GET_TRANSFER_LIST)
+        } catch (e: PtpResponseException) {
+            if (e.code != ResponseCode.NIKON_NO_TRANSFER_LIST && e.code != ResponseCode.DEVICE_BUSY) transferListRefused = e.code
+            return emptyList()
+        }
+        val data = res.data ?: return emptyList()
+        if (data.size < 4) return emptyList()
+        return PtpReader(data).u32Array().toList()
+    }
+
+    /** Tells the camera a listed object is about to be downloaded (0x9409). */
+    suspend fun notifyAcquisitionStart(handle: Long) {
+        session.transact(OpCode.NIKON_NOTIFY_FILE_ACQUISITION_START, handle)
+    }
+
+    /** Tells the camera a listed object was saved (0x940A); this clears its mark. */
+    suspend fun notifyAcquisitionEnd(handle: Long) {
+        session.transact(OpCode.NIKON_NOTIFY_FILE_ACQUISITION_END, handle)
+    }
+
     /** Polls DeviceReady (0x90C8) until the camera stops reporting busy. */
     suspend fun deviceReady(retries: Int = 50, delayMs: Long = 100) {
         repeat(retries) {

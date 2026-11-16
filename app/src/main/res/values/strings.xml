@@ -164,4 +164,10 @@
     <string name="a11y_close_selection">Clear selection</string>
     <string name="a11y_back_to_gallery">Back to gallery</string>
     <string name="shutter">Take photo</string>
+    <string name="camera_selected">Download photos selected on the camera</string>
+    <string name="camera_selected_hint">Pictures marked with \"Select to send to smart device\" are downloaded first on connect, then unmarked. They ignore the file-type option and are never deleted from the card.</string>
+    <plurals name="sync_from_camera">
+        <item quantity="one">Downloading %1$d photo selected on the camera</item>
+        <item quantity="other">Downloading %1$d photos selected on the camera</item>
+    </plurals>
 </resources>

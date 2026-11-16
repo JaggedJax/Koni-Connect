@@ -32,6 +32,9 @@ object OpCode {
     const val NIKON_END_LIVE_VIEW = 0x9202
     const val NIKON_GET_LIVE_VIEW_IMG = 0x9203
     const val NIKON_CHANGE_AF_AREA = 0x9205
+    const val NIKON_GET_TRANSFER_LIST = 0x9408
+    const val NIKON_NOTIFY_FILE_ACQUISITION_START = 0x9409
+    const val NIKON_NOTIFY_FILE_ACQUISITION_END = 0x940A
     const val NIKON_GET_PARTIAL_OBJECT_EX = 0x9431
 }
 
@@ -51,6 +54,9 @@ object ResponseCode {
     const val NO_THUMBNAIL_PRESENT = 0x2010
     const val DEVICE_BUSY = 0x2019
     const val SESSION_ALREADY_OPEN = 0x201E
+
+    // Nikon
+    const val NIKON_NO_TRANSFER_LIST = 0xA205
 }
 
 object EventCode {

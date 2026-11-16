@@ -34,6 +34,11 @@ class DownloadPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO, false)
         set(v) = prefs.edit().putBoolean(KEY_AUTO, v).apply()
 
+    /** Downloads the pictures marked on the camera with "Select to send to smart device". On by default. */
+    var cameraSelected: Boolean
+        get() = prefs.getBoolean(KEY_CAMERA_SELECTED, true)
+        set(v) = prefs.edit().putBoolean(KEY_CAMERA_SELECTED, v).apply()
+
     /** Auto-download skips photos captured before this date. Null downloads everything. */
     var autoSince: LocalDate?
         get() = runCatching { LocalDate.parse(prefs.getString(KEY_AUTO_SINCE, null) ?: "") }.getOrNull()
@@ -59,6 +64,7 @@ class DownloadPrefs(context: Context) {
         const val KEY_FOLDER = "folder"
         const val KEY_AUTO = "auto_download"
         const val KEY_AUTO_SINCE = "auto_download_since"
+        const val KEY_CAMERA_SELECTED = "camera_selected"
         const val KEY_NOTIF_ASKED = "notifications_asked"
     }
 }
