@@ -1,1 +1,6 @@
-Initial project setup.
+First release.
+- Connect over the camera's Wi-Fi or a USB OTG cable, with automatic reconnect
+- Browse the memory card, preview photos with EXIF details
+- Download JPEG, RAW and video through a resumable queue; optional auto-download
+- Download pictures selected on the camera
+- Remote shutter, autofocus, live view with touch focus and exposure settings
