@@ -56,7 +56,7 @@ fun NikonRemoteApp(manager: CameraConnectionManager, prefs: AppPrefs) {
     }
     // The session was closed after a grace period in the background: reconnect when the user returns.
     LaunchedEffect(state, resumed) {
-        if (resumed && state is ConnectionState.Idle && manager.resumeOnForeground) manager.reconnect()
+        if (resumed && state is ConnectionState.Idle && manager.resumeOnForeground && !manager.reconnectMayPrompt) manager.reconnect()
     }
 
     if (settings) {
