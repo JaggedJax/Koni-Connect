@@ -945,6 +945,8 @@ the marked pictures without a tap on the phone.
   the response code and `0x9408 in operationsSupported`.
 - With RAW+JPEG, whether the list holds the JPEG, the NEF or both. WMU only ever fetched JPEGs.
 - End really clears the mark, and whether a download works without Start/End at all.
+- Whether a Start with no End (download cancelled or failed for good) leaves the camera in a "sending" state,
+  and whether End is accepted for a file that had no Start (marked file already on the phone).
 - Whether marking a picture while connected shows up without reconnecting, and whether the
   camera's playback menu is usable during a PTP/IP session.
 - Handles from the list match those from `GetObjectHandles` in the same session.

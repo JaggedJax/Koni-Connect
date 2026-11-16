@@ -77,6 +77,12 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     private var eventsApplied = false
     private var refusalLoggedFor: PtpIpClient? = null
 
+    // Camera-selected handles last seen on [selectionClient], and what each resolved to (null = not a photo).
+    private var selectionClient: PtpIpClient? = null
+    private var selectionHandles: List<Long>? = null
+    private val selectionItems = HashMap<Long, CardItem?>()
+    private var selectionBusy = false
+
     init {
         // Keep the queue and auto-download moving without the gallery on screen, and follow card events.
         viewModelScope.launch {
@@ -192,41 +198,48 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Queues the pictures marked on the camera ("Select to send to smart device") ahead of everything else. */
+    /**
+     * Queues the pictures marked on the camera ("Select to send to smart device") ahead of everything else.
+     * Only a changed set of marks is resolved and handed to the queue.
+     */
     private suspend fun fetchCameraSelected(c: PtpIpClient) {
-        if (!queue.prefs.cameraSelected || manager.client !== c) return
+        if (!queue.prefs.cameraSelected) { selectionHandles = null; return }
+        if (manager.client !== c || selectionBusy) return
+        selectionBusy = true
         try {
-            withContext(Dispatchers.IO + PtpPriority.DOWNLOAD) {
-                val handles = c.camera.getTransferList()
-                c.camera.transferListRefused?.let { code ->
-                    if (refusalLoggedFor !== c) {
-                        refusalLoggedFor = c
-                        AppLog.add(
-                            "GetTransferList refused: 0x%04X (listed as supported: %s)"
-                                .format(code, OpCode.NIKON_GET_TRANSFER_LIST in c.deviceInfo.operationsSupported),
-                        )
-                    }
-                }
-                if (handles.isEmpty()) return@withContext
-                val browser = CardBrowser(c.session)
-                val items = handles.mapNotNull { h ->
-                    try {
-                        browser.item(h)
-                    } catch (e: PtpResponseException) {
-                        AppLog.add("Skipping camera-selected object 0x${h.toString(16)}: $e")
-                        null
-                    }
-                }
-                AppLog.add("Camera has ${handles.size} selected for sending, ${items.size} usable")
-                withContext(Dispatchers.Main) {
-                    queue.offerListing(c, items, false)
-                    queue.enqueueFromCamera(items)
+            if (selectionClient !== c) { selectionClient = c; selectionHandles = null; selectionItems.clear() }
+            val handles = withContext(Dispatchers.IO + PtpPriority.DOWNLOAD) { c.camera.getTransferList() }
+            c.camera.transferListRefused?.let { code ->
+                if (refusalLoggedFor !== c) {
+                    refusalLoggedFor = c
+                    AppLog.add(
+                        "GetTransferList refused: 0x%04X (listed as supported: %s)"
+                            .format(code, OpCode.NIKON_GET_TRANSFER_LIST in c.deviceInfo.operationsSupported),
+                    )
                 }
             }
+            if (handles == selectionHandles) return
+            if (handles.isEmpty()) { selectionHandles = handles; return }
+            val browser = CardBrowser(c.session)
+            for (h in handles) {
+                if (h in selectionItems) continue
+                selectionItems[h] = try {
+                    withContext(Dispatchers.IO + PtpPriority.DOWNLOAD) { browser.item(h) }
+                } catch (e: PtpResponseException) {
+                    AppLog.add("Skipping camera-selected object 0x${h.toString(16)}: $e")
+                    null
+                }
+            }
+            val items = handles.mapNotNull { selectionItems[it] }
+            AppLog.add("Camera has ${handles.size} selected for sending, ${items.size} usable")
+            queue.enqueueFromCamera(c, items)
+            selectionHandles = handles
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             AppLog.add("Checking camera-selected photos failed: $e")
+        } finally {
+            selectionBusy = false
         }
     }
 

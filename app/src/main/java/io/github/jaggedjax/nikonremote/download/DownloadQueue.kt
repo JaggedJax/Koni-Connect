@@ -91,7 +91,7 @@ class DownloadQueue(
         val key: String,
         val filename: String,
         val size: Long,
-        var fromBulk: Boolean,
+        val fromBulk: Boolean,
         var fromCamera: Boolean = false,
         var attempts: Int = 0,
         var lastError: String? = null,
@@ -110,6 +110,10 @@ class DownloadQueue(
     private var activeKey: String? = null
     private var stopped = false
     private val uris = HashMap<String, String>()
+
+    // Per connection: camera-selected files the user cancelled, and saved ones whose mark End was sent for.
+    private val declined = HashSet<String>()
+    private val endSent = HashSet<String>()
 
     // Camera objects the queue can fetch right now, offered by the card listing.
     private val live = HashMap<String, CardItem>()
@@ -171,11 +175,15 @@ class DownloadQueue(
      * queued file missing from it is gone and is marked failed rather than waited for.
      */
     fun offerListing(client: Any, items: List<CardItem>, complete: Boolean) {
-        if (client !== liveClient) { live.clear(); liveClient = client; listingCompleteFor = null }
+        adopt(client)
         for (i in items) if (i.live) live[i.key] = i
         if (complete) listingCompleteFor = client
         liveVersion.update { it + 1 }
         resume()
+    }
+
+    private fun adopt(client: Any) {
+        if (client !== liveClient) { live.clear(); liveClient = client; listingCompleteFor = null }
     }
 
     /** Queues [items] that are live on the card and not saved yet; [front] puts them ahead of the rest. */
@@ -204,41 +212,53 @@ class DownloadQueue(
 
     /**
      * Queues pictures marked on the camera ahead of other files, whatever the file-type option, and never deletes
-     * them afterwards. Ones already saved only get their mark cleared.
+     * them afterwards. Files already queued (failed ones too) and ones cancelled on this connection are left alone,
+     * so repeated checks change nothing. Ones already saved only get their mark cleared, once per connection.
      */
-    fun enqueueFromCamera(items: List<CardItem>) {
-        var changed = false
+    fun enqueueFromCamera(client: Any, items: List<CardItem>) {
+        adopt(client)
+        var added = false
         // Behind any file someone is waiting on (preview, share).
         var at = tasks.indexOfFirst { it.result == null }.let { if (it < 0) tasks.size else it }
         for (item in items) {
             if (!item.live) continue
+            live[item.key] = item
             if (item.key in _downloaded.value) {
-                scope.launch { notifyCamera(item, start = false) }
+                if (endSent.add(item.key)) scope.launch { notifyCamera(item, start = false) }
                 continue
             }
-            live[item.key] = item
+            if (item.key in declined) continue
             val existing = tasks.firstOrNull { it.key == item.key }
             if (existing != null) {
-                if (existing.failed) { existing.failed = false; existing.attempts = 0; existing.lastError = null }
+                if (existing.fromCamera || existing.failed) continue
                 existing.fromCamera = true
-                existing.fromBulk = false
                 if (existing.result == null) {
                     if (tasks.indexOf(existing) < at) at--
                     tasks.remove(existing); tasks.add(at++, existing)
                 }
                 persist(existing)
-                changed = true
+                added = true
                 continue
             }
             val task = Task(item.key, item.filename, item.size, fromBulk = false, fromCamera = true)
             tasks.add(at++, task)
             persist(task)
-            changed = true
+            added = true
         }
-        if (!changed) return
+        liveVersion.update { it + 1 }
+        if (!added) return
         _state.update { it.copy(error = null) }
         publish()
         start()
+    }
+
+    /** Drops queued camera-selected files once the setting is off; files also queued from the phone stay. */
+    private fun dropCameraSelected() {
+        for (t in tasks.toList()) {
+            if (!t.fromCamera || t.key == activeKey || t.result != null) continue
+            if (t.fromBulk) { t.fromCamera = false; persist(t) } else remove(t)
+        }
+        publish()
     }
 
     /** Saves [item] (jumping the queue) and returns its URI; reuses an earlier save. */
@@ -280,6 +300,7 @@ class DownloadQueue(
     /** Drops one file from the queue; stops it mid-transfer if it is the current one. */
     fun cancel(key: String) {
         val t = tasks.firstOrNull { it.key == key } ?: return
+        if (t.fromCamera) declined += key
         remove(t)
         t.result?.cancel()
         if (activeKey == key) worker?.cancel()
@@ -289,7 +310,7 @@ class DownloadQueue(
 
     /** Drops everything waiting and stops the current file; used by the Cancel buttons. */
     fun cancelDownloads() {
-        tasks.filter { !it.failed }.forEach { remove(it); it.result?.cancel() }
+        tasks.filter { !it.failed }.forEach { if (it.fromCamera) declined += it.key; remove(it); it.result?.cancel() }
         worker?.cancel()
         _state.update { it.copy(error = R.string.err_download_canceled) }
         publish()
@@ -300,6 +321,7 @@ class DownloadQueue(
     private fun pauseForDisconnect() {
         worker?.cancel()
         live.clear(); liveClient = null; listingCompleteFor = null
+        declined.clear(); endSent.clear()
         tasks.filter { it.result != null }.forEach { remove(it); it.result?.completeExceptionally(IllegalStateException("Camera disconnected")) }
         publish()
     }
@@ -335,6 +357,7 @@ class DownloadQueue(
     /** The first waiting file the camera currently has; waits for the listing, then fails what is missing. Null = nothing to do. */
     private suspend fun nextTask(): Task? {
         while (true) {
+            if (!prefs.cameraSelected && tasks.any { it.fromCamera }) dropCameraSelected()
             val waiting = tasks.filter { !it.failed }
             if (waiting.isEmpty()) return null
             waiting.firstOrNull { it.key in live }?.let { return it }
