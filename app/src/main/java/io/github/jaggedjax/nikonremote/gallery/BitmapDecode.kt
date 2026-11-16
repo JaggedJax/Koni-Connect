@@ -36,7 +36,7 @@ fun decodeBitmap(resolver: ContentResolver, uri: Uri, maxDim: Int): Bitmap? = ru
     upright(bmp, orientation)
 }.getOrNull()
 
-private fun upright(bmp: Bitmap, orientation: Int): Bitmap {
+fun upright(bmp: Bitmap, orientation: Int): Bitmap {
     val m = Matrix()
     when (orientation) {
         ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.postScale(-1f, 1f)
