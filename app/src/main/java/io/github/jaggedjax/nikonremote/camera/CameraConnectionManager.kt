@@ -187,7 +187,7 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
             if (needsConnection()) lastNeeded = System.currentTimeMillis()
             if (System.currentTimeMillis() - lastNeeded > GIVE_UP_AFTER_MS || (mayPrompt && networkAttempts >= MAX_PROMPTING_ATTEMPTS)) {
                 AppLog.add("Giving up reconnecting")
-                teardown(cause)
+                teardown(CameraNetworkException(NetworkFailure.JoinFailed, "Camera Wi-Fi not found after reconnecting").initCause(cause))
                 return null
             }
             networkAttempts++

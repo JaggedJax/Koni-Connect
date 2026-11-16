@@ -85,13 +85,13 @@
     <string name="err_camera_refused">The camera refused the connection. Wait a few seconds or restart its Wi-Fi.</string>
     <string name="err_camera_busy">The camera is busy. Try again in a moment.</string>
     <string name="err_wifi_lost">The camera\'s Wi-Fi connection was lost.</string>
-    <string name="err_wifi_join">Couldn\'t join the camera\'s Wi-Fi.</string>
+    <string name="err_wifi_join">Couldn\'t find the camera\'s Wi-Fi. Check that the camera is on, in range, and its Wi-Fi is enabled.</string>
     <string name="err_not_camera_network">This phone is on a Wi-Fi network that is not the camera.</string>
     <string name="err_usb_unplugged">The USB camera was unplugged.</string>
     <string name="err_storage_full">Phone storage is full.</string>
     <string name="err_permission">Permission denied.</string>
     <string name="err_download_canceled">Downloads canceled.</string>
-    <string name="err_camera_disconnected">The camera disconnected.</string>
+    <string name="err_camera_disconnected">The camera disconnected. It may have been turned off or gone out of range.</string>
     <string name="err_generic">Something went wrong. See the log under Settings for details.</string>
     <string name="ssid_label">Network name (SSID)</string>
     <string name="passphrase_label">Passphrase (if set on camera)</string>

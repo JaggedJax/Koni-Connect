@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import io.github.jaggedjax.nikonremote.R
 import io.github.jaggedjax.nikonremote.ptp.PtpInitException
 import io.github.jaggedjax.nikonremote.ptp.PtpResponseException
+import java.io.EOFException
 import java.io.IOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
@@ -31,6 +32,7 @@ fun errorMessage(t: Throwable?): Int {
             is PtpInitException -> return R.string.err_camera_refused
             is ConnectException, is SocketTimeoutException, is NoRouteToHostException, is UnknownHostException ->
                 return R.string.err_camera_unreachable
+            is EOFException -> return R.string.err_camera_disconnected
             is SecurityException -> return R.string.err_permission
             is IOException -> if (e.message?.contains("ENOSPC") == true || e.message?.contains("No space left", true) == true) {
                 return R.string.err_storage_full
