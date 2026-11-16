@@ -30,6 +30,7 @@ away from home); later phases add remote control, USB, and polish.
 11. [Testing strategy](#phase-11--testing-strategy)
 12. [Publishing on F-Droid](#phase-12--publishing-on-f-droid)
 13. [UX review: easy connection, no dropouts, reliable sync](#phase-13--ux-review-easy-connection-no-dropouts-reliable-sync)
+14. [Photos selected on the camera ("Select to send to smart device")](#phase-14--photos-selected-on-the-camera-select-to-send-to-smart-device)
 - [Appendix A: protocol reference](#appendix-a--protocol-reference)
 - [Appendix B: useful references](#appendix-b--useful-references)
 
@@ -875,6 +876,98 @@ itself; and every checklist item above passes on the D5300.
 
 ---
 
+## Phase 14 — Photos selected on the camera ("Select to send to smart device")
+
+**Feasible: yes, on the D5300 generation.** Not implemented yet. The opcodes below are not in
+libgphoto2; they come from the Airnef source (`mtpdef.py`, `airnefcmd.py`), which downloads
+camera-selected pictures from Nikon bodies over the same PTP/IP link this app uses. Nothing here
+has been tried on the D5300.
+
+**14.1 How the feature works.** On the camera the user marks pictures in *Playback menu → Select
+to send to smart device*, or with the *i* button during playback (*Select to send to smart
+device/deselect*). Movies cannot be marked. The camera does **not** push anything: it keeps a
+*transfer list* of marked object handles, and the app asks for it after connecting. Nikon's WMU
+does exactly this and shows "download the selected pictures?" on connect. So "started from the
+camera" means: mark on the camera, switch Wi-Fi on, and the app (with auto-connect, 13.3) pulls
+the marked pictures without a tap on the phone.
+
+**14.2 Protocol.**
+
+| Code | Name | Use |
+|---|---|---|
+| `0x9408` | GetTransferList | No params, data-in: `u32 count` + `count × u32` object handles (same layout as `GetObjectHandles`) |
+| `0x9409` | NotifyFileAcquisitionStart | 1 param: handle, no data. Send before downloading a listed object |
+| `0x940A` | NotifyFileAcquisitionEnd | 1 param: handle, no data. Send after the file is saved; **this removes the mark on the camera** |
+| `0x9407` | SetTransferListLock | Not needed by Airnef; params unknown. Leave unused |
+| `0xA205` | NoTransferList (response) | Nothing is marked. Normal, not an error |
+
+- Some Nikon bodies support `0x9408` without listing it in `operationsSupported`, so do not gate
+  on `DeviceInfo.supports()`: try it once per session and remember a refusal.
+- Treat **every** non-OK response as "no list" (`0xA205`, `0x2005` OperationNotSupported; the
+  WU-1a adapter answers `0xA081`). Only a transport error is a real failure.
+- Between Start and End, download as usual (`GetPartialObject` ranges or `GetObject`).
+
+**14.3 `:ptp` changes.**
+- `PtpCodes.kt`: `NIKON_GET_TRANSFER_LIST`, `NIKON_NOTIFY_FILE_ACQUISITION_START`,
+  `NIKON_NOTIFY_FILE_ACQUISITION_END`, `ResponseCode.NIKON_NO_TRANSFER_LIST`.
+- `NikonCamera.getTransferList(): List<Long>` returns the handles, or an empty list on any
+  `PtpResponseException`. Add `0x9408` to `PtpSession.IDEMPOTENT_READS` so `DEVICE_BUSY` is retried.
+- `NikonCamera.notifyAcquisitionStart(handle)` / `notifyAcquisitionEnd(handle)`.
+- Unit tests with the scripted transport: a list of handles, `0xA205`, `0x2005`, and an empty list.
+
+**14.4 `:app` changes.**
+- **Fetch early.** In `GalleryViewModel.load`, before the card listing, call `getTransferList()`.
+  Resolve each handle with `CardBrowser.item(handle)` (one `GetObjectInfo` each; skip folders and
+  failures), pass the items to `queue.offerListing(c, items, false)` and enqueue them. Downloads
+  then start at once instead of waiting for a long per-object listing.
+- **Queue.** Add `fromCamera` to `DownloadQueue.Task` and the `queue` table (`CatalogDb` v4,
+  column `from_camera`). Enqueue camera-selected items at the front. In `process`, for a
+  `fromCamera` task send Start before the transfer (again on every retry or resume) and End after
+  `finishSaved`, including the "already saved, skipping" path so the mark is cleared instead of
+  coming back on every connect. A failed Start/End is logged and never fails the download.
+- **Rules for camera-selected files.** They ignore the JPEG/RAW/both setting (the user picked
+  them explicitly; Airnef does the same) and never trigger delete-after-download. Keep
+  `DOWNLOAD` priority so thumbnails stay responsive.
+- **When to check.** On every connect and reconnect, and on pull-to-refresh. Whether marks made
+  while the app is connected raise an event is unknown; if not, also check in the existing 30 s
+  gallery status poll **(verify)**.
+- **Setting.** Settings → **Download photos selected on the camera**, on by default (the user
+  already chose on the camera). It is independent of auto-download (13.17); with both on, enqueue
+  the camera-selected files first.
+- **UI.** `SyncBar` says "Downloading 5 photos selected on the camera". Optional (P2): a small
+  "send" badge on marked cells and a "Selected on camera" filter; with the setting off, a
+  snackbar "5 photos are selected on the camera · **Download**" replaces WMU's dialog.
+- **Background.** The foreground service and background grace (13.7) already keep the session
+  alive while the queue is non-empty, so nothing new is needed for screen-off transfers.
+
+**14.5 Verify on the D5300.**
+- `0x9408` is accepted over Wi-Fi (and over USB), and what it answers with nothing marked. Log
+  the response code and `0x9408 in operationsSupported`.
+- With RAW+JPEG, whether the list holds the JPEG, the NEF or both. WMU only ever fetched JPEGs.
+- End really clears the mark, and whether a download works without Start/End at all.
+- Whether marking a picture while connected shows up without reconnecting, and whether the
+  camera's playback menu is usable during a PTP/IP session.
+- Handles from the list match those from `GetObjectHandles` in the same session.
+
+**14.6 Not covered.**
+- **"All images".** No such entry was found in the D5300 manual. If a body offers one
+  and it only marks every picture, it fills the same transfer list and needs no extra code;
+  "Download N new" already does the same from the phone.
+- **SnapBridge bodies** (D3400, D5600, D7500, D850, Z series): *Select to send* and *Send to smart
+  device (auto)* travel over a paired Bluetooth LE link and the camera only opens Wi-Fi when
+  SnapBridge asks for it. That needs BLE pairing and is a separate project.
+- WMU's reduced-size download (`GetSpecificSizeObject 0x940B`); 6.5's downscaling covers it.
+
+**Manual checklist additions (11.4):** mark 3 pictures, connect: exactly those arrive and the
+marks are gone; mark nothing: no error and no log noise; switch the camera off mid-transfer and
+back on: the rest arrive and only saved files lose their mark; mark a picture that is already on
+the phone: it is skipped and unmarked.
+
+**Done when:** marking pictures on the D5300 and switching its Wi-Fi on gets them onto the phone
+with no tap in the app, and the marks are cleared afterwards.
+
+---
+
 ## Appendix A — Protocol reference
 
 ### PTP/IP packets (all little-endian; header = `u32 length` incl. header + `u32 type`)
@@ -912,12 +1005,14 @@ videos) need `GetPartialObjectEx`/64-bit handling.
 ### Key operation codes
 See `ptp/src/main/kotlin/.../PtpCodes.kt`. Standard: `0x1001`–`0x101B`. Nikon: `0x90C0`
 capture to SDRAM, `0x90C1` AF drive, `0x90C4` large thumb, `0x90C7` check event, `0x90C8`
-device ready, `0x9201`/`0x9202`/`0x9203` live view start/end/image, `0x9431` partial object 64-bit.
+device ready, `0x9201`/`0x9202`/`0x9203` live view start/end/image, `0x9431` partial object 64-bit,
+`0x9408` transfer list, `0x9409`/`0x940A` file acquisition start/end (Phase 14).
 
 ### Response codes worth handling
 `0x2001` OK, `0x2019` DeviceBusy (retry after a short delay), `0x2003` SessionNotOpen
 (reconnect), `0x2009` InvalidObjectHandle (refresh listing), `0x2010` NoThumbnail (show
-placeholder), `0x2005` OperationNotSupported (hide feature).
+placeholder), `0x2005` OperationNotSupported (hide feature), `0xA205` Nikon NoTransferList
+(nothing selected on the camera).
 
 ---
 
@@ -926,6 +1021,8 @@ placeholder), `0x2005` OperationNotSupported (hide feature).
 - **libgphoto2** `camlibs/ptp2/` (`ptp.h`, `ptpip.c`, `library.c`): the most complete public
   record of Nikon opcodes, properties, and per-model quirks. It's LGPL, so read it for protocol facts and
   write your own Kotlin implementation.
+- **Airnef** (`mtpdef.py`, `airnefcmd.py`): Nikon Wi-Fi opcodes missing from libgphoto2, including the
+  transfer list used in Phase 14. GPL-3.0.
 - **Wireshark** PTP/IP dissector, for inspecting captured traffic.
 - **PCAPdroid** (F-Droid), for on-device packet capture without root.
 - CIPA DC-005 (PTP/IP) and ISO 15740 (PTP) standards.
