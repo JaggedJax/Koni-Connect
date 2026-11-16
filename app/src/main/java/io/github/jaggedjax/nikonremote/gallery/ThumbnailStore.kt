@@ -8,7 +8,7 @@ import java.io.File
 
 /** Memory + disk cache for camera thumbnails; [fetch] hits the camera on a miss. */
 class ThumbnailStore(cacheDir: File, private val serial: String, private val fetch: suspend (CardItem) -> ByteArray,
-    private val fetchOrientation: suspend (CardItem) -> Int = { 1 },
+    private val fetchOrientation: suspend (CardItem) -> Int? = { 1 },
 ) {
     private val dir = File(cacheDir, "thumbs/${sanitize(serial)}").apply { mkdirs() }
     private val memory = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
@@ -18,20 +18,21 @@ class ThumbnailStore(cacheDir: File, private val serial: String, private val fet
     suspend fun get(item: CardItem): Bitmap? {
         memory.get(item.key)?.let { return it }
         val file = File(dir, sanitize(item.key) + ".jpg")
-        val orientationFile = File(dir, sanitize(item.key) + ".o")
+        val orientationFile = File(dir, sanitize(item.key) + ".o2")
         val bytes: ByteArray
-        val orientation: Int
+        var orientation: Int? = orientationFile.takeIf { it.exists() }?.readText()?.trim()?.toIntOrNull()
         if (file.exists()) {
             bytes = file.readBytes()
-            orientation = orientationFile.takeIf { it.exists() }?.readText()?.trim()?.toIntOrNull()
-                ?: if (item.live) fetchOrientation(item).also { runCatching { orientationFile.writeText(it.toString()) } } else 1
         } else {
             if (!item.live) return null
             bytes = fetch(item)
-            orientation = fetchOrientation(item)
-            runCatching { file.writeBytes(bytes); orientationFile.writeText(orientation.toString()) }
+            file.writeBytes(bytes)
         }
-        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { upright(it, orientation) }
+        if (orientation == null && item.live) {
+            orientation = fetchOrientation(item)
+            orientation?.let { runCatching { orientationFile.writeText(it.toString()) } }
+        }
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { upright(it, orientation ?: 1) }
             ?: run { file.delete(); null }
         return bmp?.also { memory.put(item.key, it) }
     }

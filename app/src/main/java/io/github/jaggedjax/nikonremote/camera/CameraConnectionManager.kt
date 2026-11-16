@@ -329,6 +329,6 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         const val NETWORK_BACKOFF_MAX_MS = 30_000L
         const val NETWORK_ATTEMPT_MS = 30_000L
         const val GIVE_UP_AFTER_MS = 2 * 60_000L
-        const val MAX_PROMPTING_ATTEMPTS = 3
+        const val MAX_PROMPTING_ATTEMPTS = 1
     }
 }
