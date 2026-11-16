@@ -113,6 +113,10 @@ card contents from the desktop.
 
 Nothing is sent anywhere other than the camera.
 
+## LLM Notice
+
+This project was built with LLM assistance and human review and testing. Focus is put on usability and data reliability.
+
 ## License
 
 [GPL-3.0](LICENSE)
