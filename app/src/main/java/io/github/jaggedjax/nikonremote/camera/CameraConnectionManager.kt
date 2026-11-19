@@ -19,6 +19,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -149,7 +151,9 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         val end = c.state.first { it !is PtpState.Connected }
         val cause = (end as? PtpState.Failed)?.cause
         AppLog.add("Session ended: ${cause ?: "closed"}")
-        runCatching { withContext(Dispatchers.IO) { c.abort() } }
+        // NonCancellable so the abort always runs; a cancelled caller (e.g. a USB takeover) must not go on to recover().
+        runCatching { withContext(Dispatchers.IO + NonCancellable) { c.abort() } }
+        currentCoroutineContext().ensureActive()
         client = null
         return if (usbSession && cause is java.io.IOException) UsbUnpluggedException(cause) else cause
     }

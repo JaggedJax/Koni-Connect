@@ -39,8 +39,14 @@ object PropFormat {
         if (units == BULB) return "Bulb"
         if (units == TIME) return "Time"
         if (units <= 0) return "—"
-        if (units >= 10_000) return trim(units / 10_000.0) + " s"
-        val d = 10_000.0 / units
+        return exposure(units / 10_000.0)
+    }
+
+    /** Exposure time in seconds as cameras show it: 1/250, 1/2.5, 2.5 s. */
+    fun exposure(seconds: Double): String {
+        if (seconds <= 0) return "—"
+        if (seconds >= 1) return trim(seconds) + " s"
+        val d = 1 / seconds
         // 1/1.3, 1/1.6, 1/2.5 … would otherwise collapse onto whole numbers.
         return "1/" + if (d < 10) trim(d) else Math.round(d).toString()
     }
