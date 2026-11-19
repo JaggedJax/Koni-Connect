@@ -277,7 +277,8 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 AppLog.add("Skipping object 0x${pair.second.toString(16)}: $e")
                 null
             }
-            if (item != null) { live[item.key] = item; page += item }
+            // Of identical copies (dual-slot backup), keep the lowest storage so the handle is stable across listings.
+            if (item != null && live[item.key].let { it == null || item.storageId < it.storageId }) { live[item.key] = item; page += item }
             if (i % PAGE == PAGE - 1 || i == handles.lastIndex) {
                 publish(cached, live, i + 1, handles.size)
                 val batch = page.toList()
@@ -302,7 +303,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             when (ev.code) {
                 EventCode.OBJECT_ADDED -> ev.params.firstOrNull()?.let { addObject(c, it) }
                 EventCode.OBJECT_REMOVED -> ev.params.firstOrNull()?.let { removeObject(c, it) }
-                EventCode.STORE_REMOVED -> load()
+                EventCode.STORE_ADDED, EventCode.STORE_REMOVED -> load()
             }
         } catch (e: CancellationException) {
             throw e
@@ -334,8 +335,12 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(items = sorted(live.values + stale), loaded = done, total = total) }
     }
 
+    /**
+     * Newest first, one entry per key: a backup copy in the second card slot has the same key and would crash the grid.
+     * The copy kept is the live one on the lowest storage, so it does not change between listings.
+     */
     private fun sorted(items: Collection<CardItem>) =
-        items.sortedWith(compareByDescending<CardItem> { it.captured }.thenByDescending { it.filename })
+        items.sortedWith(compareBy<CardItem>({ !it.live }, { it.storageId })).distinctBy { it.key }.sortedWith(compareByDescending<CardItem> { it.captured }.thenByDescending { it.filename })
 
     suspend fun thumbnail(item: CardItem): Bitmap? = try {
         withContext(Dispatchers.IO + PtpPriority.THUMBNAIL) { thumbs?.get(item) }

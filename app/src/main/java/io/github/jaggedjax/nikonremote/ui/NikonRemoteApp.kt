@@ -12,6 +12,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import io.github.jaggedjax.nikonremote.R
 import androidx.compose.runtime.Composable
@@ -110,7 +111,7 @@ fun NikonRemoteApp(manager: CameraConnectionManager, prefs: AppPrefs) {
             AlertDialog(
                 onDismissRequest = { confirmDisconnect = false },
                 title = { Text(stringResource(R.string.disconnect_confirm_title)) },
-                text = { Text(stringResource(R.string.disconnect_confirm_body, waiting)) },
+                text = { Text(pluralStringResource(R.plurals.disconnect_confirm_body, waiting, waiting)) },
                 confirmButton = { TextButton(onClick = { confirmDisconnect = false; manager.disconnect() }) { Text(stringResource(R.string.disconnect)) } },
                 dismissButton = { TextButton(onClick = { confirmDisconnect = false }) { Text(stringResource(R.string.cancel)) } },
             )

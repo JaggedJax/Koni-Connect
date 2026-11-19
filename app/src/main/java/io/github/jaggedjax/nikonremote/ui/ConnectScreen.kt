@@ -226,11 +226,12 @@ fun ConnectScreen(state: ConnectionState, manager: CameraConnectionManager, onSe
                 }
             }
 
-            TextButton(onClick = { advanced = !advanced }) {
-                Text(stringResource(if (advanced) R.string.advanced_hide else R.string.advanced))
-            }
-            if (advanced) {
-                if (canJoin) {
+            // Advanced only holds in-app join options, which need Android 10+.
+            if (canJoin) {
+                TextButton(onClick = { advanced = !advanced }) {
+                    Text(stringResource(if (advanced) R.string.advanced_hide else R.string.advanced))
+                }
+                if (advanced) {
                     OutlinedTextField(
                         value = ssid, onValueChange = { ssid = it },
                         label = { Text(stringResource(R.string.ssid_label)) },

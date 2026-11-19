@@ -246,7 +246,9 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
     val picked = remember(selected, shown) { val visible = shown.mapTo(HashSet()) { it.key }; selected.filterTo(HashSet()) { it in visible } }
     // A RAW+JPEG cell stands for both files.
     fun withRaws(keys: Collection<String>): Set<String> = keys.toHashSet().also { all -> keys.forEach { k -> grid.raws[k]?.let { all += it.key } } }
-    val fresh = remember(state.items, downloaded, dl.queued) { vm.newItems(downloaded) }
+    // Files already waiting in the queue are not "new"; failed ones are, so the button retries them.
+    val queuedKeys = remember(rows) { rows.filter { it.status != RowStatus.FAILED }.mapTo(HashSet()) { it.key } }
+    val fresh = remember(state.items, downloaded, queuedKeys) { vm.newItems(downloaded).filter { it.key !in queuedKeys } }
     val dateFormat = remember { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM) }
     val entries = remember(shown) {
         buildList {
@@ -352,7 +354,7 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
                 Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
             }
             if (online && !state.loading && state.error == null && state.items.isNotEmpty()) {
-                if (fresh.isEmpty()) {
+                if (fresh.isEmpty() && queuedKeys.isEmpty()) {
                     Text(stringResource(R.string.all_synced), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                 }
             }

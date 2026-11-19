@@ -6,6 +6,7 @@ import io.github.jaggedjax.nikonremote.ptp.JpegScan
 import io.github.jaggedjax.nikonremote.ptp.MediaKind
 import io.github.jaggedjax.nikonremote.ptp.NikonCamera
 import io.github.jaggedjax.nikonremote.ptp.OpCode
+import io.github.jaggedjax.nikonremote.ptp.PropFormat
 import io.github.jaggedjax.nikonremote.ptp.PtpSession
 import kotlinx.coroutines.CancellationException
 
@@ -49,9 +50,7 @@ class PreviewLoader(private val camera: NikonCamera, private val session: PtpSes
         ExifSummary(
             camera = listOfNotNull(e.getAttribute(ExifInterface.TAG_MAKE), e.getAttribute(ExifInterface.TAG_MODEL))
                 .joinToString(" ").ifBlank { null },
-            exposure = e.getAttribute(ExifInterface.TAG_EXPOSURE_TIME)?.toDoubleOrNull()?.let {
-                if (it in 0.0..0.5) "1/${Math.round(1 / it)} s" else "$it s"
-            },
+            exposure = e.getAttribute(ExifInterface.TAG_EXPOSURE_TIME)?.toDoubleOrNull()?.takeIf { it > 0 }?.let(PropFormat::exposure),
             aperture = e.getAttribute(ExifInterface.TAG_F_NUMBER)?.let { "f/$it" },
             iso = e.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS)?.let { "ISO $it" },
             focalLength = e.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, 0.0).takeIf { it > 0 }

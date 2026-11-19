@@ -62,6 +62,7 @@ object ResponseCode {
 object EventCode {
     const val OBJECT_ADDED = 0x4002
     const val OBJECT_REMOVED = 0x4003
+    const val STORE_ADDED = 0x4004
     const val STORE_REMOVED = 0x4005
     const val DEVICE_PROP_CHANGED = 0x4006
     const val STORE_FULL = 0x400A

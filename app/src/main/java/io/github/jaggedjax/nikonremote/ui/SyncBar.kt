@@ -74,7 +74,7 @@ fun SyncBar(queue: DownloadQueue, modifier: Modifier = Modifier) {
                         else stringResource(R.string.sync_paused, dl.queued),
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    else -> Text(stringResource(R.string.sync_failed, dl.failedFiles), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    else -> Text(pluralStringResource(R.plurals.sync_failed, dl.failedFiles, dl.failedFiles), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                 }
             }
             when {
