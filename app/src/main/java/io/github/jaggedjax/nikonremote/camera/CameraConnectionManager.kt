@@ -17,6 +17,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -256,7 +257,16 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
     }
 
     fun connectUsb(device: UsbDevice) {
-        if (job?.isActive == true) return
+        if (job?.isActive == true) {
+            // A cable beats a Wi-Fi attempt or reconnect loop, but never an open session.
+            if (usbSession || _state.value is ConnectionState.Connected) return
+            AppLog.add("USB camera attached; stopping the Wi-Fi attempt")
+            job?.cancel()
+            client?.let { c -> scope.launch(Dispatchers.IO) { runCatching { c.abort() } } }
+            client = null
+            network.release()
+            netUp = false
+        }
         prefs.lastMethod = METHOD_USB
         usbSession = true
         resumeOnForeground = false
@@ -266,7 +276,13 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
             try {
                 val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
                 if (!usb.awaitPermission(context, device)) throw SecurityException("USB permission denied")
-                val transport = PtpUsbTransport(withContext(Dispatchers.IO) { AndroidUsbEndpoints.open(usb, device) })
+                var endpoints: AndroidUsbEndpoints? = null
+                val transport = try {
+                    PtpUsbTransport(withContext(Dispatchers.IO + NonCancellable) { AndroidUsbEndpoints.open(usb, device).also { endpoints = it } })
+                } catch (e: CancellationException) {
+                    endpoints?.close()
+                    throw e
+                }
                 transport.startEventLoop()
                 val c = PtpIpClient.open(transport)
                 teardown(serve(c))

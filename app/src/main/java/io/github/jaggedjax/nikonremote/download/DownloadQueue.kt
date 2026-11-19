@@ -590,8 +590,16 @@ class DownloadQueue(
     }
 
     private suspend fun deleteFromCamera(item: CardItem) {
-        val ok = runCatching { manager.client?.session?.deleteObject(item.handle) }.isSuccess
-        if (ok) _state.update { it.copy(deleted = it.deleted + 1) }
+        val session = manager.client?.session ?: return
+        try {
+            withContext(Dispatchers.IO + PtpPriority.DOWNLOAD) { session.deleteObject(item.handle) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.add("Delete from camera failed: ${item.filename}: $e")
+            return
+        }
+        _state.update { it.copy(deleted = it.deleted + 1) }
     }
 
     private companion object {

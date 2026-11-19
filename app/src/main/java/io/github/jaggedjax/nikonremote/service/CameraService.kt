@@ -156,8 +156,8 @@ class CameraService : Service() {
     }
 
     private fun notifyDone(s: DownloadState) {
-        val text = if (s.failed > 0) getString(R.string.download_done_failed, s.completed, s.failed)
-        else getString(R.string.download_done, s.completed)
+        val text = if (s.failed > 0) resources.getQuantityString(R.plurals.download_done_failed, s.completed, s.completed, s.failed)
+        else resources.getQuantityString(R.plurals.download_done, s.completed, s.completed)
         val b = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle(getString(R.string.app_name))

@@ -28,7 +28,7 @@
     <string name="cancel">Cancel</string>
     <string name="enable">Enable</string>
     <string name="download_new_files">"Download new" fetches</string>
-    <string name="mode_both">JPEG and RAW</string>
+    <string name="mode_both">All files (JPEG, RAW and video)</string>
     <string name="mode_jpeg">JPEG only</string>
     <string name="mode_raw">RAW only</string>
     <string name="delete_after">Delete from camera after download</string>
@@ -37,8 +37,6 @@
     <string name="downloading">Downloading %1$s</string>
     <string name="downloading_n">Downloading %1$s (%2$d of %3$d)</string>
     <string name="download_progress">%1$d of %2$d</string>
-    <string name="download_done">Downloaded %1$d files</string>
-    <string name="download_done_failed">Downloaded %1$d files, %2$d failed</string>
     <string name="service_channel">Camera connection</string>
     <string name="service_connected">Connected to %1$s</string>
     <string name="service_reconnecting">Reconnecting to %1$s…</string>
@@ -123,7 +121,6 @@
     <string name="sync_file_progress">%1$s · %2$d of %3$d</string>
     <string name="sync_bytes">%1$s of %2$s</string>
     <string name="sync_paused">Downloads paused · %1$d waiting</string>
-    <string name="sync_failed">%1$d downloads failed</string>
     <string name="sync_storage_full">Phone storage is full · %1$d waiting</string>
     <string name="queue_title">Downloads</string>
     <string name="queue_empty">Nothing in the queue.</string>
@@ -141,7 +138,6 @@
     <string name="still_reading">Still reading the card…</string>
     <string name="camera_not_connected">The camera is not connected.</string>
     <string name="disconnect_confirm_title">Disconnect?</string>
-    <string name="disconnect_confirm_body">%1$d downloads will pause until you reconnect.</string>
     <string name="select_all">Select all</string>
     <string name="select_day">Select this day</string>
     <string name="download_to_play">Download to play</string>
@@ -169,5 +165,21 @@
     <plurals name="sync_from_camera">
         <item quantity="one">Downloading %1$d photo selected on the camera</item>
         <item quantity="other">Downloading %1$d photos selected on the camera</item>
+    </plurals>
+    <plurals name="download_done">
+        <item quantity="one">Downloaded %1$d file</item>
+        <item quantity="other">Downloaded %1$d files</item>
+    </plurals>
+    <plurals name="download_done_failed">
+        <item quantity="one">Downloaded %1$d file, %2$d failed</item>
+        <item quantity="other">Downloaded %1$d files, %2$d failed</item>
+    </plurals>
+    <plurals name="sync_failed">
+        <item quantity="one">%1$d download failed</item>
+        <item quantity="other">%1$d downloads failed</item>
+    </plurals>
+    <plurals name="disconnect_confirm_body">
+        <item quantity="one">%1$d download will pause until you reconnect.</item>
+        <item quantity="other">%1$d downloads will pause until you reconnect.</item>
     </plurals>
 </resources>

@@ -40,7 +40,9 @@ object PropFormat {
         if (units == TIME) return "Time"
         if (units <= 0) return "—"
         if (units >= 10_000) return trim(units / 10_000.0) + " s"
-        return "1/" + Math.round(10_000.0 / units)
+        val d = 10_000.0 / units
+        // 1/1.3, 1/1.6, 1/2.5 … would otherwise collapse onto whole numbers.
+        return "1/" + if (d < 10) trim(d) else Math.round(d).toString()
     }
 
     fun bias(milliEv: Long): String {

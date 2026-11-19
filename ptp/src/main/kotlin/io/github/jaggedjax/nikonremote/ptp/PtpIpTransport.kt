@@ -13,6 +13,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.channels.BufferOverflow
@@ -189,7 +192,31 @@ class PtpIpTransport private constructor(
             commandTimeoutMs: Int = DEFAULT_COMMAND_TIMEOUT_MS,
             metadataTimeoutMs: Int = DEFAULT_METADATA_TIMEOUT_MS,
             transferTimeoutMs: Int = DEFAULT_TRANSFER_TIMEOUT_MS,
-        ): PtpIpTransport = withContext(Dispatchers.IO) {
+        ): PtpIpTransport {
+            // Blocking socket I/O ignores cancellation; finish, then close if the caller has gone.
+            var opened: PtpIpTransport? = null
+            try {
+                return withContext(Dispatchers.IO + NonCancellable) {
+                    handshake(guid, friendlyName, host, port, socketFactory, timeoutMs, commandTimeoutMs, metadataTimeoutMs, transferTimeoutMs)
+                        .also { opened = it }
+                }.also { currentCoroutineContext().ensureActive() }
+            } catch (e: CancellationException) {
+                opened?.close()
+                throw e
+            }
+        }
+
+        private fun handshake(
+            guid: ByteArray,
+            friendlyName: String,
+            host: String,
+            port: Int,
+            socketFactory: SocketFactory,
+            timeoutMs: Int,
+            commandTimeoutMs: Int,
+            metadataTimeoutMs: Int,
+            transferTimeoutMs: Int,
+        ): PtpIpTransport {
             val addr = InetSocketAddress(host, port)
             fun open() = socketFactory.createSocket().apply {
                 tcpNoDelay = true
@@ -217,7 +244,7 @@ class PtpIpTransport private constructor(
                 cmd.keepAlive = true
                 val timeouts = Timeouts(metadataTimeoutMs, transferTimeoutMs, commandTimeoutMs)
                 cmd.soTimeout = timeouts.metadataMs
-                PtpIpTransport(cmd, evt, ack.connectionNumber, timeouts).also { it.startEventLoop() }
+                return PtpIpTransport(cmd, evt, ack.connectionNumber, timeouts).also { it.startEventLoop() }
             } catch (e: Throwable) {
                 runCatching { evt?.close() }
                 runCatching { cmd.close() }

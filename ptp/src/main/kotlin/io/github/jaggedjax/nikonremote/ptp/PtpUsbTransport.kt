@@ -67,7 +67,8 @@ class PtpUsbTransport(private val io: UsbEndpoints) : PtpTransport {
         if (closed) throw IOException("Transport closed")
         try {
             blockingTransact(op, transactionId, dataOut, sink)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // A failure mid-transaction leaves the pipe out of sync; OutOfMemoryError included.
             fail(e)
             throw e
         }

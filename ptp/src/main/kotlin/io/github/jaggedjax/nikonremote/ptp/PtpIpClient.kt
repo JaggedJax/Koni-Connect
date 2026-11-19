@@ -9,6 +9,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
@@ -113,6 +115,7 @@ class PtpClient private constructor(
                 val session = PtpSession(transport)
                 session.openSession()
                 val info = session.getDeviceInfo()
+                currentCoroutineContext().ensureActive()
                 return PtpClient(transport, session, info, keepAliveMs).also { it.start() }
             } catch (e: Throwable) {
                 transport.close()
