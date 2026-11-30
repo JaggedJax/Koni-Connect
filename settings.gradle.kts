@@ -20,6 +20,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "NikonRemote"
+rootProject.name = "KoniConnect"
 include(":app")
 include(":ptp")

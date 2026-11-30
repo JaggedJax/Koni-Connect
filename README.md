@@ -1,4 +1,4 @@
-# Nikon Remote
+# Koni Connect
 
 A free and open-source Android companion app for Nikon DSLRs. Browse the memory card, download
 photos and videos to your phone, and shoot remotely with live view — over the camera's built-in

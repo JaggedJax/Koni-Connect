@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Nikon Remote</string>
+    <string name="app_name">Koni Connect</string>
     <string name="connect_usb">Connect via USB cable</string>
     <string name="no_usb_camera">No USB camera found. Plug the camera in with an OTG cable and turn it on.</string>
     <string name="disconnect">Disconnect</string>
