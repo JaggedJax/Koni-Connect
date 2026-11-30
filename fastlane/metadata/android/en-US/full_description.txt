@@ -1,4 +1,4 @@
-Nikon Remote is a free and open-source companion app for Nikon DSLR cameras. Browse the memory card, copy photos and videos to your phone manually or automatically, and shoot remotely with live view, over the camera's built-in Wi-Fi or a USB OTG cable.
+Koni Connect is a free and open-source companion app for Nikon DSLR cameras. Browse the memory card, copy photos and videos to your phone manually or automatically, and shoot remotely with live view, over the camera's built-in Wi-Fi or a USB OTG cable.
 
 <b>Connecting</b>
 <ul>

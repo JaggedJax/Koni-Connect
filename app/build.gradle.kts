@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "com.wswapps.nikonremote"
+    namespace = "com.wswapps.koniconnect"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.wswapps.nikonremote"
+        applicationId = "com.wswapps.koniconnect"
         minSdk = 26
         targetSdk = 36
         versionCode = 1
