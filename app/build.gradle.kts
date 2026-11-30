@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "io.github.jaggedjax.nikonremote"
+    namespace = "com.wswapps.nikonremote"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "io.github.jaggedjax.nikonremote"
+        applicationId = "com.wswapps.nikonremote"
         minSdk = 26
         targetSdk = 36
         versionCode = 1

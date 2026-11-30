@@ -24,6 +24,6 @@ dependencies {
 tasks.register<JavaExec>("smokeTest") {
     group = "verification"
     classpath = sourceSets["test"].runtimeClasspath
-    mainClass.set("io.github.jaggedjax.nikonremote.ptp.SmokeTestKt")
+    mainClass.set("com.wswapps.nikonremote.ptp.SmokeTestKt")
     (findProperty("camera") as String?)?.let { args(it) }
 }
