@@ -1,4 +1,4 @@
-Nikon Remote is a free and open-source companion app for Nikon DSLR cameras. Browse the memory card, copy photos and videos to your phone, and shoot remotely with live view, over the camera's built-in Wi-Fi or a USB OTG cable.
+Nikon Remote is a free and open-source companion app for Nikon DSLR cameras. Browse the memory card, copy photos and videos to your phone manually or automatically, and shoot remotely with live view, over the camera's built-in Wi-Fi or a USB OTG cable.
 
 <b>Connecting</b>
 <ul>
@@ -11,7 +11,7 @@ Nikon Remote is a free and open-source companion app for Nikon DSLR cameras. Bro
 <ul>
 <li>Gallery of the memory card with thumbnails, grouped by day, filtered by JPEG, RAW or video</li>
 <li>Full-screen preview with zoom and EXIF details</li>
-<li>Download JPEG, NEF (RAW) and video to the phone's gallery through a resumable queue</li>
+<li>Download JPEG, NEF (RAW) and video to the phone's gallery</li>
 <li>"Download new" skips files already on the phone; optional auto-download on connect</li>
 <li>Downloads pictures marked on the camera with "Select to send to smart device"</li>
 <li>Optional delete from camera after download</li>
