@@ -86,8 +86,11 @@ class PtpIpTransport private constructor(
         } catch (e: Throwable) {
             // A failure mid-transaction leaves the stream out of sync; the connection is unusable.
             // Throwable, not Exception: an OutOfMemoryError must not bypass this.
-            fail(e)
-            throw e
+            val named = if (e is java.net.SocketTimeoutException) {
+                java.net.SocketTimeoutException("${e.message} during op 0x%04X (tid %d, %d ms)".format(op.code, transactionId, timeouts.forOperation(op.code)))
+            } else e
+            fail(named)
+            throw named
         }
     }
 
