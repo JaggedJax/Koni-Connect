@@ -36,7 +36,9 @@ fun errorMessage(t: Throwable?): Int {
                 return R.string.err_camera_unreachable
             is EOFException -> return R.string.err_camera_disconnected
             is SecurityException -> return R.string.err_permission
-            is IOException -> if (e.message?.contains("ENOSPC") == true || e.message?.contains("No space left", true) == true) {
+            is IOException -> if (e.message?.startsWith("USB write failed") == true) {
+                return R.string.err_usb_unresponsive
+            } else if (e.message?.contains("ENOSPC") == true || e.message?.contains("No space left", true) == true) {
                 return R.string.err_storage_full
             }
         }

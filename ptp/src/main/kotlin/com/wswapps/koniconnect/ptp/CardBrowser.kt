@@ -98,27 +98,29 @@ class CardBrowser(private val session: PtpSession) {
      * (callers then fall back to [listHandles] + [item]). Items that are not photos or videos are dropped.
      */
     suspend fun listWithProps(): List<CardItem>? {
+        fun reject(why: String): List<CardItem>? { PtpSession.logger?.invoke("GetObjectPropList rejected: $why"); return null }
         val data = try {
             session.getObjectPropList(0, 0, PropList.ALL, 0, PropList.DEPTH_ALL)
         } catch (e: PtpResponseException) {
-            return null
+            return reject("response 0x%04X".format(e.code))
         }
         val items = try {
             PropList.parse(data)
         } catch (e: PtpException) {
-            return null
+            return reject("unparseable (${data.size} bytes): ${e.message}")
         }
         val storages = session.getStorageIds().filter { it and 0xFFFF != 0L }
         val out = ArrayList<CardItem>()
         for (p in items) {
-            val name = p.filename ?: return null
+            val name = p.filename ?: return reject("object 0x%X has no filename".format(p.handle))
             // An empty date would change every key; let the per-object path supply it.
-            val date = p.captureDate?.takeIf { it.isNotBlank() }?.let(::normalizeDate) ?: return null
+            val date = p.captureDate?.takeIf { it.isNotBlank() }?.let(::normalizeDate)
+                ?: return reject("$name has no capture date (${items.size} objects)")
             val kind = mediaKindOf(p.format, name) ?: continue
             if (p.format == ObjectFormat.ASSOCIATION) continue
             out += CardItem(
-                p.storageId ?: storages.firstOrNull() ?: return null, p.handle, name, p.size ?: return null,
-                date, kind, p.width ?: 0, p.height ?: 0,
+                p.storageId ?: storages.firstOrNull() ?: return reject("$name has no storage"), p.handle, name,
+                p.size ?: return reject("$name has no size"), date, kind, p.width ?: 0, p.height ?: 0,
             )
         }
         return out.asReversed()
