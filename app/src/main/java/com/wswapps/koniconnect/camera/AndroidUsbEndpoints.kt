@@ -57,12 +57,23 @@ class AndroidUsbEndpoints private constructor(
 
     companion object {
         private const val MAX_WRITE = 16 * 1024
+        private const val REQ_CLASS_OUT = 0x21
+        private const val REQ_CLASS_IN = 0xA1
+        private const val REQ_ENDPOINT_OUT = 0x02
+        private const val PTP_DEVICE_RESET = 0x66
+        private const val PTP_GET_DEVICE_STATUS = 0x67
+        private const val CLEAR_FEATURE = 0x01
+        private const val ENDPOINT_HALT = 0
+        private const val CONTROL_TIMEOUT_MS = 1_000
+        private const val RESET_WAIT_MS = 2_000L
+        private const val DRAIN_TIMEOUT_MS = 100
+        private const val MAX_DRAIN_READS = 64
 
         fun isCamera(d: UsbDevice) =
             (0 until d.interfaceCount).any { d.getInterface(it).interfaceClass == PtpUsb.CLASS_STILL_IMAGE }
 
         /** Opens [device] (permission must already be granted) and claims its PTP interface. */
-        fun open(manager: UsbManager, device: UsbDevice): AndroidUsbEndpoints {
+        fun open(manager: UsbManager, device: UsbDevice, reset: Boolean = false): AndroidUsbEndpoints {
             val iface = (0 until device.interfaceCount).map { device.getInterface(it) }
                 .firstOrNull { it.interfaceClass == PtpUsb.CLASS_STILL_IMAGE }
                 ?: throw IOException("No PTP interface on USB device")
@@ -76,7 +87,25 @@ class AndroidUsbEndpoints private constructor(
                 conn.close()
                 throw IOException("Could not claim USB interface")
             }
+            runCatching { recover(conn, iface, bulkIn, bulkOut, reset) }
             return AndroidUsbEndpoints(conn, iface, bulkIn, bulkOut, intr)
+        }
+
+        /** Clears leftovers of an earlier session (stale responses, stalled pipes); [reset] also sends the PTP Device Reset. */
+        private fun recover(conn: UsbDeviceConnection, iface: UsbInterface, bulkIn: UsbEndpoint, bulkOut: UsbEndpoint, reset: Boolean) {
+            if (reset) {
+                conn.controlTransfer(REQ_CLASS_OUT, PTP_DEVICE_RESET, 0, iface.id, null, 0, CONTROL_TIMEOUT_MS)
+                val status = ByteArray(4)
+                val deadline = System.nanoTime() + RESET_WAIT_MS * 1_000_000
+                while (System.nanoTime() < deadline) {
+                    val n = conn.controlTransfer(REQ_CLASS_IN, PTP_GET_DEVICE_STATUS, 0, iface.id, status, status.size, CONTROL_TIMEOUT_MS)
+                    if (n >= 4 && (status[2].toInt() and 0xFF) == 0x01 && status[3].toInt() == 0x20) break // 0x2001 OK
+                    Thread.sleep(100)
+                }
+            }
+            for (ep in listOf(bulkIn, bulkOut)) conn.controlTransfer(REQ_ENDPOINT_OUT, CLEAR_FEATURE, ENDPOINT_HALT, ep.address, null, 0, CONTROL_TIMEOUT_MS)
+            val buf = ByteArray(maxOf(bulkIn.maxPacketSize, 512))
+            repeat(MAX_DRAIN_READS) { if (conn.bulkTransfer(bulkIn, buf, buf.size, DRAIN_TIMEOUT_MS) < 0) return }
         }
     }
 }
