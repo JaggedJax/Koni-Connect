@@ -84,6 +84,7 @@
     <string name="err_camera_busy">The camera is busy. Try again in a moment.</string>
     <string name="err_wifi_lost">The camera\'s Wi-Fi connection was lost.</string>
     <string name="err_wifi_join">Couldn\'t find the camera\'s Wi-Fi. Check that the camera is on, in range, and its Wi-Fi is enabled.</string>
+    <string name="err_network_bind_blocked">Android blocked the connection to the camera\'s Wi-Fi, usually because a VPN or DNS app is running. Turn it off, or exclude this app from it, then try again.</string>
     <string name="err_not_camera_network">This phone is on a Wi-Fi network that is not the camera.</string>
     <string name="err_usb_unplugged">The USB camera was unplugged.</string>
     <string name="err_storage_full">Phone storage is full.</string>

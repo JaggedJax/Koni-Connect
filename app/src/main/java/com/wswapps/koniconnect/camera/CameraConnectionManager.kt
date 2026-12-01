@@ -131,6 +131,7 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
             } catch (e: Exception) {
                 attempt++
                 AppLog.add("Handshake attempt $attempt failed: $e")
+                if (isNetworkBindBlocked(e)) throw e
                 if (e is PtpInitException) {
                     if (System.currentTimeMillis() - start >= PREVIOUS_SESSION_WAIT_MS) throw e
                     _state.value = ConnectionState.FinishingPrevious

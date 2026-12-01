@@ -8,6 +8,7 @@ import java.io.EOFException
 import java.io.IOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
@@ -30,6 +31,7 @@ fun errorMessage(t: Throwable?): Int {
             is UsbUnpluggedException -> return R.string.err_usb_unplugged
             is PtpResponseException -> if (e.code == DEVICE_BUSY) return R.string.err_camera_busy
             is PtpInitException -> return R.string.err_camera_refused
+            is SocketException -> if (isNetworkBindBlocked(e)) return R.string.err_network_bind_blocked
             is ConnectException, is SocketTimeoutException, is NoRouteToHostException, is UnknownHostException ->
                 return R.string.err_camera_unreachable
             is EOFException -> return R.string.err_camera_disconnected
@@ -42,5 +44,9 @@ fun errorMessage(t: Throwable?): Int {
     }
     return R.string.err_generic
 }
+
+/** Android refused to bind the socket to the camera network, typically because a VPN or DNS app is active. */
+fun isNetworkBindBlocked(e: Throwable): Boolean =
+    e is SocketException && e.message?.contains("Binding socket to network") == true
 
 private const val DEVICE_BUSY = 0x2019
