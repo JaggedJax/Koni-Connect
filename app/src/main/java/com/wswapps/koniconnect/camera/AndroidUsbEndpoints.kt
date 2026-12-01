@@ -102,8 +102,8 @@ class AndroidUsbEndpoints private constructor(
                 val deadline = System.nanoTime() + RESET_WAIT_MS * 1_000_000
                 while (System.nanoTime() < deadline) {
                     val n = conn.controlTransfer(REQ_CLASS_IN, PTP_GET_DEVICE_STATUS, 0, iface.id, status, status.size, CONTROL_TIMEOUT_MS)
-                    if (n >= 4 && (status[2].toInt() and 0xFF) == 0x01 && status[3].toInt() == 0x20) break // 0x2001 OK
                     lastStatus = n
+                    if (n >= 4 && (status[2].toInt() and 0xFF) == 0x01 && status[3].toInt() == 0x20) break // 0x2001 OK
                     Thread.sleep(100)
                 }
                 AppLog.add("USB: device reset sent, status read=$lastStatus")

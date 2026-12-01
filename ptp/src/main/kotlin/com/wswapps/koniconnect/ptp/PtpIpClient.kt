@@ -88,7 +88,8 @@ class PtpClient private constructor(
         withContext(NonCancellable) {
             // Blocking socket I/O can't be cancelled, so time-box via a separate job, then close the sockets.
             val closing = CoroutineScope(Dispatchers.IO).launch { runCatching { session.closeSession() } }
-            withTimeoutOrNull(2_000) { closing.join() }
+            val closed = withTimeoutOrNull(2_000) { closing.join() } != null
+            PtpSession.logger?.invoke(if (closed) "CloseSession finished" else "CloseSession not finished after 2 s; dropping the connection")
             transport.close()
         }
         scope.cancel()
