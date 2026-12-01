@@ -131,6 +131,7 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
             } catch (e: Exception) {
                 attempt++
                 AppLog.add("Handshake attempt $attempt failed: $e")
+                if (isNetworkBindBlocked(e)) throw e
                 if (e is PtpInitException) {
                     if (System.currentTimeMillis() - start >= PREVIOUS_SESSION_WAIT_MS) throw e
                     _state.value = ConnectionState.FinishingPrevious
@@ -280,15 +281,14 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
             try {
                 val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
                 if (!usb.awaitPermission(context, device)) throw SecurityException("USB permission denied")
-                var endpoints: AndroidUsbEndpoints? = null
-                val transport = try {
-                    PtpUsbTransport(withContext(Dispatchers.IO + NonCancellable) { AndroidUsbEndpoints.open(usb, device).also { endpoints = it } })
+                val c = try {
+                    openUsb(usb, device, reset = false)
                 } catch (e: CancellationException) {
-                    endpoints?.close()
                     throw e
+                } catch (e: Exception) {
+                    AppLog.add("USB open failed: $e; resetting the camera's USB interface and retrying")
+                    openUsb(usb, device, reset = true)
                 }
-                transport.startEventLoop()
-                val c = PtpIpClient.open(transport)
                 teardown(serve(c))
             } catch (e: CancellationException) {
                 throw e
@@ -296,6 +296,18 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
                 teardown(e)
             }
         }
+    }
+
+    private suspend fun openUsb(usb: UsbManager, device: UsbDevice, reset: Boolean): PtpIpClient {
+        var endpoints: AndroidUsbEndpoints? = null
+        val transport = try {
+            PtpUsbTransport(withContext(Dispatchers.IO + NonCancellable) { AndroidUsbEndpoints.open(usb, device, reset).also { endpoints = it } })
+        } catch (e: CancellationException) {
+            endpoints?.close()
+            throw e
+        }
+        transport.startEventLoop()
+        return PtpIpClient.open(transport)
     }
 
     /** First attached USB device that looks like a Nikon/PTP camera. */

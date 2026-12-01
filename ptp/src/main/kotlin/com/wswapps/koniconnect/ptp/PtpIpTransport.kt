@@ -31,7 +31,7 @@ import kotlinx.coroutines.withContext
 class Timeouts(val metadataMs: Int, val transferMs: Int, val commandMs: Int) {
     fun forOperation(code: Int): Int = when (code) {
         OpCode.INITIATE_CAPTURE, OpCode.NIKON_INITIATE_CAPTURE_REC_IN_SDRAM, OpCode.NIKON_AF_DRIVE,
-        OpCode.GET_OBJECT_HANDLES, OpCode.NIKON_START_LIVE_VIEW -> commandMs
+        OpCode.GET_OBJECT_HANDLES, OpCode.GET_OBJECT_PROP_LIST, OpCode.NIKON_START_LIVE_VIEW -> commandMs
         OpCode.GET_OBJECT, OpCode.GET_PARTIAL_OBJECT, OpCode.NIKON_GET_PARTIAL_OBJECT_EX, OpCode.GET_THUMB,
         OpCode.NIKON_GET_LARGE_THUMB, OpCode.NIKON_GET_LIVE_VIEW_IMG -> transferMs
         else -> metadataMs
@@ -86,8 +86,11 @@ class PtpIpTransport private constructor(
         } catch (e: Throwable) {
             // A failure mid-transaction leaves the stream out of sync; the connection is unusable.
             // Throwable, not Exception: an OutOfMemoryError must not bypass this.
-            fail(e)
-            throw e
+            val named = if (e is java.net.SocketTimeoutException) {
+                java.net.SocketTimeoutException("${e.message} during op 0x%04X (tid %d, %d ms)".format(op.code, transactionId, timeouts.forOperation(op.code)))
+            } else e
+            fail(named)
+            throw named
         }
     }
 

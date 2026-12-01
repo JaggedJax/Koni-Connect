@@ -252,6 +252,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                AppLog.add("GetObjectPropList failed: $e")
                 null
             }
             if (all != null) {
