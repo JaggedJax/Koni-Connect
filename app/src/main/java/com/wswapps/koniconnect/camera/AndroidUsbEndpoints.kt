@@ -8,6 +8,7 @@ import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import com.wswapps.koniconnect.ptp.PtpUsb
 import com.wswapps.koniconnect.ptp.UsbEndpoints
+import com.wswapps.koniconnect.settings.AppLog
 import java.io.IOException
 
 /** [UsbEndpoints] over a claimed still-image interface. Create with [open]. */
@@ -27,7 +28,7 @@ class AndroidUsbEndpoints private constructor(
         while (off < data.size) {
             val chunk = data.copyOfRange(off, minOf(data.size, off + MAX_WRITE))
             val n = conn.bulkTransfer(bulkOut, chunk, chunk.size, timeoutMs)
-            if (n < 0) throw IOException("USB write failed")
+            if (n < 0) throw IOException("USB write failed ($off/${data.size} bytes sent)")
             off += n
         }
     }
@@ -87,7 +88,8 @@ class AndroidUsbEndpoints private constructor(
                 conn.close()
                 throw IOException("Could not claim USB interface")
             }
-            runCatching { recover(conn, iface, bulkIn, bulkOut, reset) }
+            AppLog.add("USB: interface ${iface.id}, in=0x%02X out=0x%02X intr=%s maxPacket=%d, reset=%s".format(bulkIn.address, bulkOut.address, intr?.address?.let { "0x%02X".format(it) }, bulkIn.maxPacketSize, reset))
+            runCatching { recover(conn, iface, bulkIn, bulkOut, reset) }.onFailure { AppLog.add("USB recovery failed: $it") }
             return AndroidUsbEndpoints(conn, iface, bulkIn, bulkOut, intr)
         }
 
@@ -96,16 +98,25 @@ class AndroidUsbEndpoints private constructor(
             if (reset) {
                 conn.controlTransfer(REQ_CLASS_OUT, PTP_DEVICE_RESET, 0, iface.id, null, 0, CONTROL_TIMEOUT_MS)
                 val status = ByteArray(4)
+                var lastStatus = 0
                 val deadline = System.nanoTime() + RESET_WAIT_MS * 1_000_000
                 while (System.nanoTime() < deadline) {
                     val n = conn.controlTransfer(REQ_CLASS_IN, PTP_GET_DEVICE_STATUS, 0, iface.id, status, status.size, CONTROL_TIMEOUT_MS)
                     if (n >= 4 && (status[2].toInt() and 0xFF) == 0x01 && status[3].toInt() == 0x20) break // 0x2001 OK
+                    lastStatus = n
                     Thread.sleep(100)
                 }
+                AppLog.add("USB: device reset sent, status read=$lastStatus")
             }
             for (ep in listOf(bulkIn, bulkOut)) conn.controlTransfer(REQ_ENDPOINT_OUT, CLEAR_FEATURE, ENDPOINT_HALT, ep.address, null, 0, CONTROL_TIMEOUT_MS)
             val buf = ByteArray(maxOf(bulkIn.maxPacketSize, 512))
-            repeat(MAX_DRAIN_READS) { if (conn.bulkTransfer(bulkIn, buf, buf.size, DRAIN_TIMEOUT_MS) < 0) return }
+            var drained = 0
+            repeat(MAX_DRAIN_READS) {
+                val n = conn.bulkTransfer(bulkIn, buf, buf.size, DRAIN_TIMEOUT_MS)
+                if (n < 0) { if (drained > 0) AppLog.add("USB: drained $drained stale bytes"); return }
+                drained += n
+            }
+            AppLog.add("USB: still receiving stale data after $drained bytes")
         }
     }
 }
