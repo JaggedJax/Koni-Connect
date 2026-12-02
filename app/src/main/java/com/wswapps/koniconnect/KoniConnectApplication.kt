@@ -67,7 +67,7 @@ class KoniConnectApplication : Application() {
         // The service runs for as long as there is a session (or a reconnect in progress). Starting it from the
         // background can be refused on Android 12+, so the start is retried whenever the app returns to the foreground.
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
-            combine(connectionManager.state, _foreground) { c, fg -> (c is ConnectionState.Connected || c is ConnectionState.Reconnecting) to fg }
+            combine(connectionManager.state, _foreground) { c, fg -> (c is ConnectionState.Connected || c is ConnectionState.Reconnecting || c is ConnectionState.Connecting) to fg }
                 .collect { (active, _) ->
                     if (!active) return@collect
                     try {

@@ -191,7 +191,11 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         var lastNeeded = System.currentTimeMillis()
         while (true) {
             if (needsConnection()) lastNeeded = System.currentTimeMillis()
-            if (System.currentTimeMillis() - lastNeeded > GIVE_UP_AFTER_MS || (mayPrompt && networkAttempts >= MAX_PROMPTING_ATTEMPTS)) {
+            // A session allowed to idle in the background keeps retrying for as long as it would have stayed open
+            // (forever when the grace setting is "never"). Read each pass so a settings change applies at once.
+            val grace = appPrefs.backgroundGraceMinutes
+            val giveUpAfter = if (grace <= 0) Long.MAX_VALUE else maxOf(GIVE_UP_AFTER_MS, grace * 60_000L)
+            if (System.currentTimeMillis() - lastNeeded > giveUpAfter || (mayPrompt && networkAttempts >= MAX_PROMPTING_ATTEMPTS)) {
                 AppLog.add("Giving up reconnecting")
                 teardown(CameraNetworkException(NetworkFailure.JoinFailed, "Camera Wi-Fi not found after reconnecting").initCause(cause))
                 return null
