@@ -106,7 +106,7 @@
     <string name="usb_detected">USB camera detected</string>
     <string name="join_denied">Joining from the app needs the \"Nearby devices\" permission. You can join the camera\'s Wi-Fi in system settings instead.</string>
     <string name="show_nearby">Show nearby cameras</string>
-    <string name="nearby_why">Android requires location permission to list Wi-Fi networks. Nothing leaves your phone.</string>
+    <string name="nearby_why">Android requires location permission to list Wi-Fi networks. Nothing leaves your phone. Select "Advanced" below to manually connect without location permissions.</string>
     <string name="nearby_denied">Without location permission, use Find my camera instead.</string>
     <string name="nearby_title">Nearby cameras</string>
     <string name="location_off">Location is switched off, so Android hides nearby networks. Turn it on to see them.</string>
@@ -118,7 +118,7 @@
     <string name="help_title">Getting started</string>
     <string name="help_1">1. On the camera: Setup menu → Wi-Fi → Network connection → Enable.</string>
     <string name="help_2">2. Wait for the Wi-Fi light on the camera to blink.</string>
-    <string name="help_3">3. Tap Find my camera and choose the camera\'s network.</string>
+    <string name="help_3">3. Tap "Find my camera" above and choose the camera\'s network.</string>
     <string name="err_not_on_card">No longer on the camera.</string>
     <string name="sync_file_progress">%1$s · %2$d of %3$d</string>
     <string name="sync_bytes">%1$s of %2$s</string>
