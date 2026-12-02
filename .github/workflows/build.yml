@@ -3,7 +3,17 @@ name: Build
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - LICENSE
+      - fastlane/**
   pull_request:
+    # ready_for_review so a draft PR gets built when it is marked ready
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore:
+      - "**/*.md"
+      - LICENSE
+      - fastlane/**
 
 permissions:
   contents: read
@@ -14,6 +24,8 @@ concurrency:
 
 jobs:
   build:
+    # Skip draft PRs; pushes to main have no pull_request payload.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

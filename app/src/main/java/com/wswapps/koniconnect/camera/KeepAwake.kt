@@ -25,6 +25,12 @@ class KeepAwake(context: Context) {
         runCatching { wifi?.acquire() }
     }
 
+    /** Restarts the wake lock's timeout; call periodically while a long-lived holder is active. */
+    @Synchronized
+    fun refresh() {
+        if (holders > 0) wake.acquire(MAX_HOLD_MS)
+    }
+
     @Synchronized
     fun release() {
         if (holders == 0 || --holders > 0) return

@@ -37,6 +37,8 @@ class CameraService : Service() {
     private var watcher: Job? = null
     private var graceJob: Job? = null
     private var model = ""
+    private var holdingAwake = false
+    private var refreshJob: Job? = null
 
     private val app get() = application as KoniConnectApplication
 
@@ -69,6 +71,9 @@ class CameraService : Service() {
                 return@collect
             }
             (c as? ConnectionState.Connected)?.let { model = it.model }
+            // Keep the CPU and Wi-Fi radio awake for the whole session; with the screen off they would otherwise
+            // sleep, the keep-alive polling would stall and the camera would drop the session.
+            setAwake(c is ConnectionState.Connected || c is ConnectionState.Reconnecting || c is ConnectionState.Connecting)
             if (wasActive && !d.active && d.completed + d.failed > 0) notifyDone(d)
             wasActive = d.active
             updateGrace(c is ConnectionState.Connected && !fg && !d.active && d.queued == 0)
@@ -98,7 +103,27 @@ class CameraService : Service() {
         }
     }
 
+    private fun setAwake(awake: Boolean) {
+        if (awake == holdingAwake) return
+        holdingAwake = awake
+        refreshJob?.cancel()
+        refreshJob = null
+        if (awake) {
+            app.keepAwake.acquire()
+            // The wake lock times out after a few hours; renew it for as long as the session lasts.
+            refreshJob = scope.launch {
+                while (true) {
+                    delay(60 * 60_000L)
+                    app.keepAwake.refresh()
+                }
+            }
+        } else {
+            app.keepAwake.release()
+        }
+    }
+
     private fun stopSelfAndNotification() {
+        setAwake(false)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -110,6 +135,7 @@ class CameraService : Service() {
     }
 
     override fun onDestroy() {
+        setAwake(false)
         scope.cancel()
     }
 
