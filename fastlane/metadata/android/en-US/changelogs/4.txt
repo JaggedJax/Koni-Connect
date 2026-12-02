@@ -1,0 +1,2 @@
+- Keep the camera connection alive with the screen off or the app in the background
+- Clearer wording for some on-screen messages
