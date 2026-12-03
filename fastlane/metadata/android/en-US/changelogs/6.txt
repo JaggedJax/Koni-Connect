@@ -1,0 +1,1 @@
+- Keep the screen on while reading the camera's SD card on the gallery screen
