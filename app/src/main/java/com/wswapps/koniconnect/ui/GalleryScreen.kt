@@ -43,6 +43,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import com.wswapps.koniconnect.download.FileMode
 import com.wswapps.koniconnect.download.MediaSaver
 import kotlinx.coroutines.launch
@@ -83,6 +84,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -238,6 +240,13 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
     LaunchedEffect(serial, refreshKey, online) { if (online) vm.ensureLoaded(refreshKey) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(serial, lifecycle, online) { if (online) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.pollStatus() } }
+    // Keep the screen awake while reading the card so idle timeout doesn't interrupt the listing.
+    val view = LocalView.current
+    val readingCard = state.loading && online
+    DisposableEffect(view, readingCard) {
+        if (readingCard) view.keepScreenOn = true
+        onDispose { if (readingCard) view.keepScreenOn = false }
+    }
 
     val mode = vm.queue.prefs.mode
     val grid = remember(state.items, filter, downloaded, mode) { state.items.grouped(filter, downloaded) { vm.queue.prefs.accepts(it) } }
