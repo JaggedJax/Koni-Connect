@@ -87,17 +87,20 @@ jobs:
         if: always()
         run: rm -f "$KEYSTORE_FILE"
 
-      - name: Verify APK signature
+      # Published under a fixed, app-specific name instead of Gradle's app-release.apk.
+      - name: Name and verify the APK
         run: |
           apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
-          apk=app/build/outputs/apk/release/app-release.apk
-          test -f "$apk" || { echo "::error::$apk not found (unsigned build?)"; exit 1; }
-          "$apksigner" verify --verbose --print-certs "$apk"
+          built=app/build/outputs/apk/release/app-release.apk
+          test -f "$built" || { echo "::error::$built not found (unsigned build?)"; exit 1; }
+          mkdir -p dist
+          cp "$built" dist/koni-connect.apk
+          "$apksigner" verify --verbose --print-certs dist/koni-connect.apk
 
       - uses: actions/upload-artifact@v5
         with:
           name: release-apk
-          path: app/build/outputs/apk/release/app-release.apk
+          path: dist/koni-connect.apk
           if-no-files-found: error
 
       # R8 mapping file, for deobfuscating crash reports. Kept as a workflow artifact
@@ -123,5 +126,5 @@ jobs:
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ github.event.release.tag_name }}
-          files: app-release.apk
+          files: koni-connect.apk
           fail_on_unmatched_files: true

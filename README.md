@@ -102,7 +102,7 @@ KEYSTORE_PATH=/path/to/release.keystore KEYSTORE_PASSWORD=... KEY_ALIAS=... KEY_
 
 Publishing a GitHub release runs `.github/workflows/release.yml`. It checks that the tag is
 `v<versionName>` (e.g. `v0.5.0`), runs tests and lint, builds and verifies the signed APK, and
-attaches it to the release as `app-release.apk`. The keystore is only available to the build job,
+attaches it to the release as `koni-connect.apk`. The keystore is only available to the build job,
 which has a read-only token; a separate job uploads the APK. It needs these repository secrets:
 `KEYSTORE_BASE64` (`base64 -w0 release.keystore`), `KEYSTORE_PASSWORD`, `KEY_ALIAS` and
 `KEY_PASSWORD`. The R8 `mapping.txt` is kept as a workflow artifact.
