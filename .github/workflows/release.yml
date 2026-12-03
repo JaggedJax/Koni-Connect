@@ -13,8 +13,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      KEYSTORE_FILE: ${{ runner.temp }}/release.keystore
     steps:
       - uses: actions/checkout@v5
         with:
@@ -71,13 +69,14 @@ jobs:
       - name: Decode keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_FILE: ${{ runner.temp }}/release.keystore
         run: |
           umask 077
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
 
       - name: Build signed release APK
         env:
-          KEYSTORE_PATH: ${{ env.KEYSTORE_FILE }}
+          KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
@@ -85,6 +84,8 @@ jobs:
 
       - name: Remove keystore
         if: always()
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/release.keystore
         run: rm -f "$KEYSTORE_FILE"
 
       # Published under a fixed, app-specific name instead of Gradle's app-release.apk.
