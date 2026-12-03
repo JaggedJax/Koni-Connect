@@ -90,6 +90,26 @@ Requirements: JDK 17+ and the Android SDK (platform 37). Point Gradle at the SDK
 ./gradlew :app:assembleRelease              # unsigned release APK
 ```
 
+### Signed releases
+
+`assembleRelease` is unsigned unless `KEYSTORE_PATH` is set (a keystore file, relative to `app/`
+or absolute). When it is, `KEYSTORE_PASSWORD`, `KEY_ALIAS` and `KEY_PASSWORD` are required too:
+
+```bash
+KEYSTORE_PATH=/path/to/release.keystore KEYSTORE_PASSWORD=... KEY_ALIAS=... KEY_PASSWORD=... \
+  ./gradlew :app:assembleRelease
+```
+
+Publishing a GitHub release runs `.github/workflows/release.yml`. It checks that the tag is
+`v<versionName>` (e.g. `v0.5.0`), runs tests and lint, builds and verifies the signed APK, and
+attaches it to the release as `koni-connect.apk`. The keystore is only available to the build job,
+which has a read-only token; a separate job uploads the APK. It needs these repository secrets:
+`KEYSTORE_BASE64` (`base64 -w0 release.keystore`), `KEYSTORE_PASSWORD`, `KEY_ALIAS` and
+`KEY_PASSWORD`. The R8 `mapping.txt` is kept as a workflow artifact.
+
+The release build is reproducible: apart from the signature, the signed APK is identical to the
+unsigned one that F-Droid builds from source.
+
 With a computer on the camera's Wi-Fi, `./gradlew :ptp:smokeTest -Pcamera=192.168.1.1` lists the
 card contents from the desktop.
 
