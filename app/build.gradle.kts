@@ -3,6 +3,12 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// Release signing is opt-in: with no KEYSTORE_PATH the release build stays unsigned
+// (local, CI and F-Droid builds). The path is resolved relative to this module. The
+// KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD variables are then all required, so a
+// half-configured environment fails the build early instead of at signing time.
+val keystorePath: String? = System.getenv("KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+
 android {
     namespace = "com.wswapps.koniconnect"
     compileSdk = 37
@@ -16,13 +22,15 @@ android {
     }
 
     signingConfigs {
-        val keystorePath = System.getenv("KEYSTORE_PATH")
         if (keystorePath != null) {
             create("release") {
+                fun requiredEnv(name: String): String =
+                    System.getenv(name)?.takeIf { it.isNotEmpty() }
+                        ?: throw GradleException("$name must be set when KEYSTORE_PATH is set")
                 storeFile = file(keystorePath)
-                storePassword = System.getenv("KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("KEY_ALIAS")
-                keyPassword = System.getenv("KEY_PASSWORD")
+                storePassword = requiredEnv("KEYSTORE_PASSWORD")
+                keyAlias = requiredEnv("KEY_ALIAS")
+                keyPassword = requiredEnv("KEY_PASSWORD")
             }
         }
     }
@@ -34,8 +42,6 @@ android {
             // Reproducible builds: no git commit hash in the APK
             vcsInfo.include = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            
-            val keystorePath = System.getenv("KEYSTORE_PATH")
             if (keystorePath != null) {
                 signingConfig = signingConfigs.getByName("release")
             }

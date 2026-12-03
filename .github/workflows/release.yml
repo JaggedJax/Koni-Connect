@@ -4,41 +4,124 @@ on:
   release:
     types: [published]
 
+# The build job handles the signing key, so it gets a read-only token. Only the
+# upload job can write to the release, and it never sees the keystore or secrets.
 permissions:
-  contents: write # Required for softprops/action-gh-release to upload assets
+  contents: read
 
 jobs:
-  build-and-release:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      KEYSTORE_FILE: ${{ runner.temp }}/release.keystore
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Check signing secrets are configured
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          missing=0
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Repository secret $name is not set"
+              missing=1
+            fi
+          done
+          exit $missing
+
+      - name: Check release tag matches versionName
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(sed -n 's/^ *versionName = "\(.*\)"$/\1/p' app/build.gradle.kts)
+          if [ -z "$version" ]; then
+            echo "::error::Could not read versionName from app/build.gradle.kts"
+            exit 1
+          fi
+          if [ "${TAG#v}" != "$version" ]; then
+            echo "::error::Release tag '$TAG' does not match versionName '$version'"
+            exit 1
+          fi
 
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
 
+      # Caches are shared with PR builds, so don't let a release build restore from
+      # or save to them.
       - uses: gradle/actions/setup-gradle@v5
+        with:
+          cache-disabled: true
 
       - name: Install Android platform
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" > /dev/null
 
-      - name: Decode Keystore
-        env:
-          ENCODED_STRING: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-          echo "$ENCODED_STRING" | base64 -d > app/release.keystore
+      # Runs before the keystore is decoded, so test and lint code never has access to it.
+      - name: Unit tests and lint
+        run: ./gradlew :ptp:test :app:testDebugUnitTest :app:lintDebug --stacktrace
 
-      - name: Build Release APK
+      - name: Decode keystore
         env:
-          KEYSTORE_PATH: release.keystore
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+
+      - name: Build signed release APK
+        env:
+          KEYSTORE_PATH: ${{ env.KEYSTORE_FILE }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew :app:assembleRelease --stacktrace
 
-      - name: Upload Release Asset
-        uses: softprops/action-gh-release@v2
+      - name: Remove keystore
+        if: always()
+        run: rm -f "$KEYSTORE_FILE"
+
+      - name: Verify APK signature
+        run: |
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
+          apk=app/build/outputs/apk/release/app-release.apk
+          test -f "$apk" || { echo "::error::$apk not found (unsigned build?)"; exit 1; }
+          "$apksigner" verify --verbose --print-certs "$apk"
+
+      - uses: actions/upload-artifact@v5
         with:
-          files: app/build/outputs/apk/release/*.apk
+          name: release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+
+      # R8 mapping file, for deobfuscating crash reports. Kept as a workflow artifact
+      # rather than a release asset.
+      - uses: actions/upload-artifact@v5
+        with:
+          name: r8-mapping
+          path: app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: warn
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # Required for softprops/action-gh-release to upload assets
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: release-apk
+
+      # Third-party action, pinned to a commit (v2) because it holds a write token.
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ github.event.release.tag_name }}
+          files: app-release.apk
+          fail_on_unmatched_files: true
