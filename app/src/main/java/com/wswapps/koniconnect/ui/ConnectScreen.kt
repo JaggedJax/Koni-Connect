@@ -67,7 +67,8 @@ fun ConnectScreen(state: ConnectionState, manager: CameraConnectionManager, onSe
         state is ConnectionState.FinishingPrevious || state is ConnectionState.Reconnecting
     val canJoin = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
     var usbChecks by remember { mutableStateOf(0) }
-    val usbCamera = remember(state, usbChecks) { manager.findUsbCamera() }
+    val usbEpoch by manager.usbEpoch.collectAsState()
+    val usbCamera = remember(state, usbChecks, usbEpoch) { manager.findUsbCamera() }
 
     var advanced by rememberSaveable { mutableStateOf(false) }
     var ssid by rememberSaveable { mutableStateOf(saved?.ssid ?: manager.prefs.legacyTarget?.ssid.orEmpty()) }

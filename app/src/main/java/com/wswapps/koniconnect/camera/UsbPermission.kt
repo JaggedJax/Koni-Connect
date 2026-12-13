@@ -37,6 +37,6 @@ suspend fun UsbManager.awaitPermission(context: Context, device: UsbDevice): Boo
     }
 }
 
-private inline fun <reified T : android.os.Parcelable> Intent.getParcelableExtraCompat(name: String): T? =
+internal inline fun <reified T : android.os.Parcelable> Intent.getParcelableExtraCompat(name: String): T? =
     if (Build.VERSION.SDK_INT >= 33) getParcelableExtra(name, T::class.java)
     else @Suppress("DEPRECATION") getParcelableExtra(name)

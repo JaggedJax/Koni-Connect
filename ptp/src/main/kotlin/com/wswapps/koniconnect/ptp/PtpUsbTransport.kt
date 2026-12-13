@@ -9,6 +9,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -31,7 +32,10 @@ interface UsbEndpoints : java.io.Closeable {
 }
 
 /** PTP over a USB cable. Same PTP operations as PTP/IP, wrapped in bulk containers. */
-class PtpUsbTransport(private val io: UsbEndpoints) : PtpTransport {
+class PtpUsbTransport(
+    private val io: UsbEndpoints,
+    private val handshakeTimeoutMs: Int = HANDSHAKE_TIMEOUT_MS,
+) : PtpTransport {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _events = MutableSharedFlow<PtpEvent>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private val readBuf = ByteArray(maxOf(io.maxPacketSize, 512) * 32)
@@ -42,18 +46,30 @@ class PtpUsbTransport(private val io: UsbEndpoints) : PtpTransport {
     override val closedSignal = CompletableDeferred<Throwable?>()
     override val events: Flow<PtpEvent> = _events.asSharedFlow()
 
+    /**
+     * Polls the interrupt endpoint for events. A stalled or glitching interrupt pipe must not end a session
+     * whose bulk pipe works (keep-alive polling notices that), so only repeated errors close the transport.
+     */
     fun startEventLoop() {
         scope.launch {
             val buf = ByteArray(maxOf(io.maxPacketSize, 64))
-            try {
-                while (!closed) {
+            var errors = 0
+            while (!closed) {
+                try {
                     val n = io.interruptRead(buf, EVENT_POLL_MS)
+                    errors = 0
                     if (n < PtpUsb.HEADER_SIZE) continue
                     val c = parseContainer(buf.copyOf(n))
                     if (c.type == PtpUsb.Type.EVENT) _events.tryEmit(PtpEvent(c.code, PtpUsb.params(c.payload)))
+                } catch (e: Exception) {
+                    if (closed) return@launch
+                    if (++errors >= MAX_EVENT_ERRORS) {
+                        PtpSession.logger?.invoke("USB event endpoint failed $errors times: $e")
+                        fail(e)
+                        return@launch
+                    }
+                    delay(EVENT_ERROR_BACKOFF_MS)
                 }
-            } catch (e: Exception) {
-                fail(e)
             }
         }
     }
@@ -69,6 +85,7 @@ class PtpUsbTransport(private val io: UsbEndpoints) : PtpTransport {
             blockingTransact(op, transactionId, dataOut, sink)
         } catch (e: Throwable) {
             // A failure mid-transaction leaves the pipe out of sync; OutOfMemoryError included.
+            if (!closed) PtpSession.logger?.invoke("USB op 0x%04X (tid %d) failed: %s".format(op.code, transactionId, e))
             fail(e)
             throw e
         }
@@ -77,11 +94,13 @@ class PtpUsbTransport(private val io: UsbEndpoints) : PtpTransport {
     private fun blockingTransact(op: PtpOperation, tid: Long, dataOut: ByteArray?, sink: DataSink?): PtpResult {
         io.bulkWrite(PtpUsb.encodeCommand(op, tid), TIMEOUT_MS)
         if (dataOut != null) sendData(op.code, tid, dataOut)
+        // Session setup and teardown answer at once; a silent camera there is stuck, not busy.
+        val timeout = if (op.code in HANDSHAKE_OPS) handshakeTimeoutMs else READ_TIMEOUT_MS
 
         var data: ByteArrayOutputStream? = null
         var sawData = false
         while (true) {
-            val head = readExact(PtpUsb.HEADER_SIZE)
+            val head = readExact(PtpUsb.HEADER_SIZE, timeout)
             val r = PtpReader(head)
             val length = r.u32()
             val type = r.u16()
@@ -97,7 +116,7 @@ class PtpUsbTransport(private val io: UsbEndpoints) : PtpTransport {
                     var received = 0L
                     var empty = 0
                     while (received < bodyLen) {
-                        val chunk = readSome(minOf(bodyLen - received, CHUNK).toInt())
+                        val chunk = readSome(minOf(bodyLen - received, CHUNK).toInt(), timeout)
                         if (chunk.isEmpty()) {
                             if (++empty > MAX_EMPTY_READS) throw IOException("Unexpected empty USB reads")
                             continue
@@ -107,11 +126,11 @@ class PtpUsbTransport(private val io: UsbEndpoints) : PtpTransport {
                     }
                 }
                 PtpUsb.Type.RESPONSE -> {
-                    val payload = readExact(bodyLen.toInt())
+                    val payload = readExact(bodyLen.toInt(), timeout)
                     val bytes = if (sink == null && sawData) (data ?: ByteArrayOutputStream()).toByteArray() else null
                     return PtpResult(code, PtpUsb.params(payload), bytes)
                 }
-                else -> readExact(bodyLen.toInt()) // skip stray events/commands
+                else -> readExact(bodyLen.toInt(), timeout) // skip stray events/commands
             }
         }
     }
@@ -132,9 +151,9 @@ class PtpUsbTransport(private val io: UsbEndpoints) : PtpTransport {
     }
 
     /** Returns 1..max bytes, reading from USB only when no leftover is buffered. */
-    private fun readSome(max: Int): ByteArray {
+    private fun readSome(max: Int, timeoutMs: Int): ByteArray {
         if (pending.isEmpty()) {
-            val n = io.bulkRead(readBuf, READ_TIMEOUT_MS)
+            val n = io.bulkRead(readBuf, timeoutMs)
             if (n < 0) throw IOException("USB read failed")
             pending = readBuf.copyOf(n)
             if (n == 0) return pending // zero-length packet terminating a transfer
@@ -145,12 +164,12 @@ class PtpUsbTransport(private val io: UsbEndpoints) : PtpTransport {
         return out
     }
 
-    private fun readExact(n: Int): ByteArray {
+    private fun readExact(n: Int, timeoutMs: Int): ByteArray {
         val out = ByteArray(n)
         var got = 0
         var zeroReads = 0
         while (got < n) {
-            val chunk = readSome(n - got)
+            val chunk = readSome(n - got, timeoutMs)
             if (chunk.isEmpty()) {
                 if (++zeroReads > MAX_EMPTY_READS) throw IOException("Unexpected empty USB reads")
                 continue
@@ -198,5 +217,9 @@ class PtpUsbTransport(private val io: UsbEndpoints) : PtpTransport {
         const val READ_TIMEOUT_MS = 60_000
         private const val MAX_EMPTY_READS = 8
         private const val EVENT_POLL_MS = 1_000
+        private const val MAX_EVENT_ERRORS = 5
+        private const val EVENT_ERROR_BACKOFF_MS = 250L
+        const val HANDSHAKE_TIMEOUT_MS = 5_000
+        private val HANDSHAKE_OPS = setOf(OpCode.OPEN_SESSION, OpCode.CLOSE_SESSION, OpCode.GET_DEVICE_INFO)
     }
 }

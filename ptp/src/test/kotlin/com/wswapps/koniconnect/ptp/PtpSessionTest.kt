@@ -38,6 +38,38 @@ class PtpSessionTest {
         PtpSession(FakeTransport { PtpResult(ResponseCode.SESSION_ALREADY_OPEN) }).openSession()
     }
 
+    @Test fun staleSessionIsClosedAndReopenedWithFreshIds() = runTest {
+        val ops = mutableListOf<Int>()
+        var open = true
+        val t = FakeTransport { op ->
+            ops += op.code
+            when {
+                op.code == OpCode.CLOSE_SESSION -> { open = false; PtpResult(ResponseCode.OK) }
+                op.code == OpCode.OPEN_SESSION && open -> PtpResult(ResponseCode.SESSION_ALREADY_OPEN)
+                else -> PtpResult(ResponseCode.OK)
+            }
+        }
+        val s = PtpSession(t)
+        s.openSession()
+        s.deleteObject(1)
+        assertEquals(listOf(OpCode.OPEN_SESSION, OpCode.CLOSE_SESSION, OpCode.OPEN_SESSION, OpCode.DELETE_OBJECT), ops)
+        assertEquals(listOf(0L, 1L, 0L, 1L), t.tids)
+    }
+
+    @Test fun invalidTransactionIdOnOpenSkipsAhead() = runTest {
+        var n = 0
+        val t = FakeTransport { PtpResult(if (++n < 3) ResponseCode.INVALID_TRANSACTION_ID else ResponseCode.OK) }
+        val s = PtpSession(t)
+        s.openSession()
+        s.deleteObject(1)
+        assertEquals(listOf(0L, 11L, 22L, 23L), t.tids)
+    }
+
+    @Test fun openSessionFailureThrows() = runTest {
+        val e = assertFailsWith<PtpResponseException> { PtpSession(FakeTransport { PtpResult(ResponseCode.GENERAL_ERROR) }).openSession() }
+        assertEquals(ResponseCode.GENERAL_ERROR, e.code)
+    }
+
     @Test fun objectHandles() = runTest {
         val data = PtpWriter().u32(2).u32(10).u32(11).toByteArray()
         val s = PtpSession(FakeTransport { PtpResult(ResponseCode.OK, data = data) })

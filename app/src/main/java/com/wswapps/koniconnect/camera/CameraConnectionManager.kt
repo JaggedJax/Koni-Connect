@@ -1,18 +1,23 @@
 package com.wswapps.koniconnect.camera
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.Network
 import android.os.Build
+import androidx.core.content.ContextCompat
 import com.wswapps.koniconnect.ptp.PtpIpClient
 import com.wswapps.koniconnect.ptp.PtpInitException
 import com.wswapps.koniconnect.settings.AppLog
 import com.wswapps.koniconnect.settings.AppPrefs
 import com.wswapps.koniconnect.ptp.PtpUsb
 import com.wswapps.koniconnect.ptp.PtpUsbTransport
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +26,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,6 +46,16 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
     private var job: Job? = null
     private var usbSession = false
+    private var usbDeviceName: String? = null
+
+    /** Set when the cable was pulled, so the end of the session is reported as such. */
+    @Volatile
+    private var usbDetached = false
+
+    private val _usbEpoch = MutableStateFlow(0)
+
+    /** Changes whenever a USB device is plugged in or removed, so the UI can look for the camera again. */
+    val usbEpoch: StateFlow<Int> = _usbEpoch.asStateFlow()
 
     /** True while the session runs over a USB cable rather than Wi-Fi. */
     val isUsb: Boolean get() = usbSession
@@ -64,6 +81,35 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
 
     init {
         scope.launch { _state.collect { AppLog.add("State: $it") } }
+        ContextCompat.registerReceiver(
+            context,
+            object : BroadcastReceiver() {
+                override fun onReceive(c: Context, intent: Intent) {
+                    _usbEpoch.value += 1
+                    if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
+                        onUsbDetached(intent.getParcelableExtraCompat<UsbDevice>(UsbManager.EXTRA_DEVICE))
+                    }
+                }
+            },
+            IntentFilter().apply {
+                addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+                addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+            },
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+    }
+
+    /**
+     * The cable was pulled: end an open session at once instead of waiting for a transfer to fail, which also
+     * releases the interface. While still connecting nothing is cancelled; the camera may be re-enumerating
+     * after a reset, and the retry loop looks it up again.
+     */
+    private fun onUsbDetached(device: UsbDevice?) {
+        if (!usbSession || job?.isActive != true) return
+        if (device != null && device.deviceName != usbDeviceName) return
+        AppLog.add("USB camera detached")
+        usbDetached = true
+        client?.let { c -> scope.launch(Dispatchers.IO) { runCatching { c.abort() } } }
     }
 
     /** Joins a camera Wi-Fi network and opens a PTP/IP session; [target] is ignored in [JoinMode.Manual]. */
@@ -156,7 +202,7 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         runCatching { withContext(Dispatchers.IO + NonCancellable) { c.abort() } }
         currentCoroutineContext().ensureActive()
         client = null
-        return if (usbSession && cause is java.io.IOException) UsbUnpluggedException(cause) else cause
+        return if (usbSession && (usbDetached || cause is java.io.IOException)) UsbUnpluggedException(cause) else cause
     }
 
     /**
@@ -267,9 +313,12 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
 
     fun connectUsb(device: UsbDevice) {
         if (job?.isActive == true) {
-            // A cable beats a Wi-Fi attempt or reconnect loop, but never an open session.
-            if (usbSession || _state.value is ConnectionState.Connected) return
-            AppLog.add("USB camera attached; stopping the Wi-Fi attempt")
+            // Never replace an open session, and ignore a repeat trigger (button, attach intent, auto-connect) for the
+            // device already being connected. Anything else, a Wi-Fi attempt or a camera that re-enumerated under a
+            // new name, is stale: a cable beats it.
+            if (_state.value is ConnectionState.Connected) return
+            if (usbSession && usbDeviceName == device.deviceName) return
+            AppLog.add("USB camera attached; replacing the current attempt")
             job?.cancel()
             client?.let { c -> scope.launch(Dispatchers.IO) { runCatching { c.abort() } } }
             client = null
@@ -278,27 +327,65 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         }
         prefs.lastMethod = METHOD_USB
         usbSession = true
+        usbDeviceName = device.deviceName
+        usbDetached = false
         resumeOnForeground = false
         AppLog.add("Connecting via USB")
         job = scope.launch {
             _state.value = ConnectionState.Connecting
             try {
                 val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
-                if (!usb.awaitPermission(context, device)) throw SecurityException("USB permission denied")
-                val c = try {
-                    openUsb(usb, device, reset = false)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    AppLog.add("USB open failed: $e; resetting the camera's USB interface and retrying")
-                    openUsb(usb, device, reset = true)
-                }
+                val c = openUsbWithRetry(usb, device)
                 teardown(serve(c))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // A replaced attempt must not tear down its successor.
+                currentCoroutineContext().ensureActive()
                 teardown(e)
             }
+        }
+    }
+
+    /**
+     * Up to three attempts, each starting from a fresh look at the device list (a re-plugged or reset camera has a
+     * new device name): plain open, open after a PTP Device Reset, plain open again once the camera has settled.
+     */
+    private suspend fun openUsbWithRetry(usb: UsbManager, first: UsbDevice): PtpIpClient {
+        var device = first
+        var last: Exception? = null
+        for ((i, reset) in USB_ATTEMPT_RESETS.withIndex()) {
+            if (i > 0) delay(USB_RETRY_DELAY_MS * i)
+            device = awaitUsbCamera(usb, device, if (i > 0) USB_REAPPEAR_MS else 0L) ?: throw UsbUnpluggedException(last)
+            usbDeviceName = device.deviceName
+            try {
+                val granted = withTimeoutOrNull(USB_PERMISSION_TIMEOUT_MS) { usb.awaitPermission(context, device) }
+                if (granted != true) throw SecurityException(if (granted == null) "USB permission request timed out" else "USB permission denied")
+                if (i == 0) delay(USB_SETTLE_MS)
+                return openUsb(usb, device, reset)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SecurityException) {
+                throw e
+            } catch (e: Exception) {
+                last = e
+                AppLog.add("USB attempt ${i + 1}/${USB_ATTEMPT_RESETS.size} failed (reset=$reset): $e")
+                currentCoroutineContext().ensureActive()
+            }
+        }
+        throw last ?: IOException("USB connection failed")
+    }
+
+    /** The camera to use: [previous] again if it is still there, else the same model under a new name, else any camera. */
+    private suspend fun awaitUsbCamera(usb: UsbManager, previous: UsbDevice, waitMs: Long): UsbDevice? {
+        val deadline = System.currentTimeMillis() + waitMs
+        while (true) {
+            usb.deviceList[previous.deviceName]
+                ?.takeIf { it.vendorId == previous.vendorId && it.productId == previous.productId && AndroidUsbEndpoints.isCamera(it) }
+                ?.let { return it }
+            findUsbCamera(previous)?.let { return it }
+            if (System.currentTimeMillis() >= deadline) return null
+            delay(250)
         }
     }
 
@@ -311,13 +398,31 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
             throw e
         }
         transport.startEventLoop()
-        return PtpIpClient.open(transport)
+        // Handshake reads are bounded, but a cancelled attempt should also let go of the camera promptly.
+        val parent = currentCoroutineContext().job
+        val watchdog = scope.launch(Dispatchers.IO) {
+            var waited = 0L
+            while (parent.isActive && waited < USB_OPEN_TIMEOUT_MS) {
+                delay(200)
+                waited += 200
+            }
+            transport.close()
+        }
+        try {
+            return PtpIpClient.open(transport)
+        } finally {
+            watchdog.cancel()
+        }
     }
 
-    /** First attached USB device that looks like a Nikon/PTP camera. */
-    fun findUsbCamera(): UsbDevice? =
+    /** A USB camera: the one most like [prefer] if given, else a Nikon, else any still-image device. */
+    fun findUsbCamera(prefer: UsbDevice? = null): UsbDevice? =
         (context.getSystemService(Context.USB_SERVICE) as UsbManager).deviceList.values.filter(AndroidUsbEndpoints::isCamera)
-            .let { cams -> cams.firstOrNull { it.vendorId == PtpUsb.NIKON_VENDOR_ID } ?: cams.firstOrNull() }
+            .let { cams ->
+                cams.firstOrNull { prefer != null && it.vendorId == prefer.vendorId && it.productId == prefer.productId }
+                    ?: cams.firstOrNull { it.vendorId == PtpUsb.NIKON_VENDOR_ID }
+                    ?: cams.firstOrNull()
+            }
 
     /** Closes the session on request; goes to Idle and never retries. [forBackground] lets the UI reconnect on return. */
     fun disconnect(forBackground: Boolean = false) {
@@ -366,5 +471,13 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         const val NETWORK_ATTEMPT_MS = 30_000L
         const val GIVE_UP_AFTER_MS = 2 * 60_000L
         const val MAX_PROMPTING_ATTEMPTS = 1
+
+        /** Per USB attempt: whether to send a PTP Device Reset first. */
+        val USB_ATTEMPT_RESETS = listOf(false, true, false)
+        const val USB_SETTLE_MS = 300L
+        const val USB_RETRY_DELAY_MS = 1_000L
+        const val USB_REAPPEAR_MS = 5_000L
+        const val USB_PERMISSION_TIMEOUT_MS = 60_000L
+        const val USB_OPEN_TIMEOUT_MS = 30_000L
     }
 }

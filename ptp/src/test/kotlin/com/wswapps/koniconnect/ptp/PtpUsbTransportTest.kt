@@ -13,6 +13,8 @@ import kotlin.test.assertTrue
 private class FakeUsb(private val reply: (PtpUsb.Container, ByteArray?) -> List<ByteArray>) : UsbEndpoints {
     override val maxPacketSize = 512
     val written = mutableListOf<ByteArray>()
+    val readTimeouts = mutableListOf<Int>()
+    @Volatile var interrupt: () -> Int = { Thread.sleep(20); -1 }
     private val inQueue = LinkedBlockingQueue<ByteArray>()
     @Volatile var closed = false
 
@@ -29,6 +31,7 @@ private class FakeUsb(private val reply: (PtpUsb.Container, ByteArray?) -> List<
     }
 
     override fun bulkRead(buf: ByteArray, timeoutMs: Int): Int {
+        readTimeouts += timeoutMs
         val p = inQueue.poll(minOf(timeoutMs, 200).toLong(), java.util.concurrent.TimeUnit.MILLISECONDS) ?: throw IOException("timeout")
         p.copyInto(buf)
         return p.size
@@ -36,8 +39,7 @@ private class FakeUsb(private val reply: (PtpUsb.Container, ByteArray?) -> List<
 
     override fun interruptRead(buf: ByteArray, timeoutMs: Int): Int {
         if (closed) throw IOException("detached")
-        Thread.sleep(20)
-        return -1
+        return interrupt()
     }
 
     override fun close() { closed = true }
@@ -127,5 +129,36 @@ class PtpUsbTransportTest {
         val t = PtpUsbTransport(usb)
         assertFailsWith<IOException> { t.transact(PtpOperation(OpCode.GET_DEVICE_INFO), 3) }
         assertTrue(t.closedSignal.isCompleted)
+    }
+
+    @Test fun handshakeOperationsUseTheShortTimeout() = runBlocking {
+        val usb = FakeUsb { c, _ -> listOf(ok(c.transactionId)) }
+        val t = PtpUsbTransport(usb, handshakeTimeoutMs = 1_234)
+        t.transact(PtpOperation(OpCode.OPEN_SESSION, listOf(1)), 0)
+        t.transact(PtpOperation(OpCode.DELETE_OBJECT, listOf(1)), 1)
+        assertEquals(listOf(1_234, PtpUsbTransport.READ_TIMEOUT_MS), usb.readTimeouts.distinct())
+    }
+
+    @Test fun transientInterruptErrorsDoNotCloseTheSession() = runBlocking {
+        val usb = FakeUsb { c, _ -> listOf(ok(c.transactionId)) }
+        var errors = 0
+        usb.interrupt = { if (errors++ < 3) throw IOException("stall") else { Thread.sleep(20); -1 } }
+        val t = PtpUsbTransport(usb)
+        t.startEventLoop()
+        Thread.sleep(1_500)
+        assertTrue(errors > 3)
+        assertTrue(!t.closedSignal.isCompleted)
+        assertEquals(ResponseCode.OK, t.transact(PtpOperation(OpCode.DELETE_OBJECT, listOf(1)), 1).responseCode)
+        t.close()
+    }
+
+    @Test fun persistentInterruptErrorsCloseTheTransport() = runBlocking {
+        val usb = FakeUsb { c, _ -> listOf(ok(c.transactionId)) }
+        usb.interrupt = { throw IOException("gone") }
+        val t = PtpUsbTransport(usb)
+        t.startEventLoop()
+        assertTrue(t.closedSignal.await() is IOException)
+        repeat(50) { if (!usb.closed) Thread.sleep(20) }
+        assertTrue(usb.closed)
     }
 }
