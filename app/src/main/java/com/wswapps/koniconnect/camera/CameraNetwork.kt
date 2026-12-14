@@ -53,6 +53,7 @@ class CameraNetwork(context: Context) {
         fun onAvailable(network: Network) {}
         fun onUnavailable() {}
         fun onLost(network: Network) {}
+        fun onLosing(network: Network, maxMsToLive: Int) {}
         fun onLinkProperties(network: Network, lp: LinkProperties) {}
         fun onCapabilities(network: Network, caps: NetworkCapabilities) {}
     }
@@ -61,6 +62,7 @@ class CameraNetwork(context: Context) {
         override fun onAvailable(network: Network) = l.onAvailable(network)
         override fun onUnavailable() = l.onUnavailable()
         override fun onLost(network: Network) = l.onLost(network)
+        override fun onLosing(network: Network, maxMsToLive: Int) = l.onLosing(network, maxMsToLive)
         override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) = l.onLinkProperties(network, lp)
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = l.onCapabilities(network, caps)
     }
@@ -71,6 +73,7 @@ class CameraNetwork(context: Context) {
         override fun onAvailable(network: Network) = l.onAvailable(network)
         override fun onUnavailable() = l.onUnavailable()
         override fun onLost(network: Network) = l.onLost(network)
+        override fun onLosing(network: Network, maxMsToLive: Int) = l.onLosing(network, maxMsToLive)
         override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) = l.onLinkProperties(network, lp)
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = l.onCapabilities(network, caps)
     }
@@ -89,7 +92,23 @@ class CameraNetwork(context: Context) {
 
     private fun recordInfo(caps: NetworkCapabilities) {
         infoOf(caps)?.let { joined = it }
+        noteSignal(caps)
     }
+
+    /** Last signal strength (dBm) and when it was seen; shown if the link drops. */
+    @Volatile
+    private var lastRssi: Int? = null
+    @Volatile
+    private var lastRssiAt = 0L
+
+    private fun noteSignal(caps: NetworkCapabilities) {
+        val info = caps.transportInfo as? WifiInfo ?: return
+        info.rssi.takeIf { it > -127 }?.let { lastRssi = it; lastRssiAt = System.currentTimeMillis() }
+    }
+
+    /** Signal at the last report, for the log. */
+    fun signalSummary(): String =
+        lastRssi?.let { "$it dBm ${(System.currentTimeMillis() - lastRssiAt) / 1000} s ago" } ?: "unknown"
 
     /**
      * Manual flow: waits, with no time limit, for an already-joined Wi-Fi network on the camera subnet
@@ -113,6 +132,10 @@ class CameraNetwork(context: Context) {
 
             override fun onCapabilities(network: Network, caps: NetworkCapabilities) {
                 if (network == accepted.get()) recordInfo(caps)
+            }
+
+            override fun onLosing(network: Network, maxMsToLive: Int) {
+                AppLog.add("NetworkCallback: onLosing $network in $maxMsToLive ms (Android is dropping it)")
             }
 
             override fun onLost(network: Network) {
@@ -182,6 +205,10 @@ class CameraNetwork(context: Context) {
                 override fun onUnavailable() {
                     AppLog.add("NetworkCallback: onUnavailable")
                     if (cont.isActive) cont.resumeWithException(CameraNetworkException(NetworkFailure.JoinFailed, "Could not join the camera's Wi-Fi"))
+                }
+
+                override fun onLosing(network: Network, maxMsToLive: Int) {
+                    AppLog.add("NetworkCallback: onLosing $network in $maxMsToLive ms (Android is dropping it)")
                 }
 
                 override fun onLost(network: Network) {

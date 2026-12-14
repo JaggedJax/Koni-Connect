@@ -151,9 +151,17 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
     }
 
     private fun onNetworkLost() {
-        AppLog.add("Camera Wi-Fi lost")
+        AppLog.add("Camera Wi-Fi lost; ${powerSummary()}, signal ${network.signalSummary()}")
         netUp = false
         client?.let { c -> scope.launch(Dispatchers.IO) { runCatching { c.abort() } } }
+    }
+
+    /** Device power state, to tell Android-side teardown (Doze, standby) from the camera going quiet. */
+    private fun powerSummary(): String {
+        val pm = context.getSystemService(android.os.PowerManager::class.java)
+        val um = context.getSystemService(android.app.usage.UsageStatsManager::class.java)
+        val bucket = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) um?.appStandbyBucket else null
+        return "screen=${pm?.isInteractive} idle=${pm?.isDeviceIdleMode} saver=${pm?.isPowerSaveMode} bucket=$bucket"
     }
 
     /** Joins (or waits for) the camera network. [quiet] keeps the current state, used while reconnecting. */
