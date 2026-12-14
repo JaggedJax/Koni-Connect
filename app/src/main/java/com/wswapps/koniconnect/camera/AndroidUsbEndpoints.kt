@@ -122,11 +122,10 @@ class AndroidUsbEndpoints private constructor(
         }
     }
 
-    /** Standard GET_STATUS on [ep]: "halted" or "ok", or the failed return code. */
-    private fun endpointStatus(ep: UsbEndpoint): String {
-        val b = ByteArray(2)
-        val r = conn.controlTransfer(REQ_ENDPOINT_IN, GET_STATUS, 0, ep.address, b, 2, CONTROL_TIMEOUT_MS)
-        return if (r < 2) "?($r)" else if (b[0].toInt() and 1 != 0) "halted" else "ok"
+    private fun endpointStatus(ep: UsbEndpoint): String = when (isHalted(conn, ep)) {
+        true -> "halted"
+        false -> "ok"
+        null -> "?"
     }
 
     private fun deviceGetStatus(): String {
@@ -146,9 +145,11 @@ class AndroidUsbEndpoints private constructor(
      */
     private fun unstall(ep: UsbEndpoint, resetInterface: Boolean) {
         try {
-            val r = transfer { conn.controlTransfer(REQ_ENDPOINT_OUT, CLEAR_FEATURE, ENDPOINT_HALT, ep.address, null, 0, CONTROL_TIMEOUT_MS) }
+            // Only an endpoint the camera says is halted: an unneeded clear-halt can leave a D5300 refusing commands.
+            val halted = transfer { isHalted(conn, ep) }
+            val r = if (halted != false) transfer { conn.controlTransfer(REQ_ENDPOINT_OUT, CLEAR_FEATURE, ENDPOINT_HALT, ep.address, null, 0, CONTROL_TIMEOUT_MS) } else null
             val set = if (resetInterface) transfer { conn.setInterface(iface) } else null
-            AppLog.add("USB: clear-halt 0x%02X -> %d%s".format(ep.address, r, if (set != null) ", set-interface -> $set" else ""))
+            AppLog.add("USB: 0x%02X halted=%s%s%s".format(ep.address, halted ?: "?", r?.let { ", clear-halt -> $it" } ?: "", set?.let { ", set-interface -> $it" } ?: ""))
         } catch (e: IOException) {
             // Closed meanwhile; the caller's next transfer reports it.
         }
@@ -286,6 +287,13 @@ class AndroidUsbEndpoints private constructor(
             return true
         }
 
+        /** Standard GET_STATUS on [ep]; null if the camera didn't answer. */
+        private fun isHalted(conn: UsbDeviceConnection, ep: UsbEndpoint): Boolean? {
+            val b = ByteArray(2)
+            val r = conn.controlTransfer(REQ_ENDPOINT_IN, GET_STATUS, 0, ep.address, b, 2, CONTROL_TIMEOUT_MS)
+            return if (r < 2) null else b[0].toInt() and 1 != 0
+        }
+
         private fun hex(b: ByteArray, n: Int) =
             b.take(minOf(n, 32)).joinToString(" ") { "%02X".format(it) } + if (n > 32) " …" else ""
 
@@ -338,11 +346,17 @@ class AndroidUsbEndpoints private constructor(
                 AppLog.add("USB: device reset sent, status ${statusText(status)}")
                 if (status < 0 && manager.deviceList[device.deviceName] == null) throw DeviceGoneException()
             }
-            val cleared = endpoints.map { ep ->
-                "0x%02X=%d".format(ep.address, conn.controlTransfer(REQ_ENDPOINT_OUT, CLEAR_FEATURE, ENDPOINT_HALT, ep.address, null, 0, CONTROL_TIMEOUT_MS))
+            // Only halted endpoints: clearing one that isn't, and SET_INTERFACE, can leave a D5300 refusing commands.
+            val halted = endpoints.filter { isHalted(conn, it) != false }
+            if (halted.isEmpty()) {
+                AppLog.add("USB: no endpoint halted")
+            } else {
+                val cleared = halted.map { ep ->
+                    "0x%02X=%d".format(ep.address, conn.controlTransfer(REQ_ENDPOINT_OUT, CLEAR_FEATURE, ENDPOINT_HALT, ep.address, null, 0, CONTROL_TIMEOUT_MS))
+                }
+                // Clearing a halt over the control pipe only resets the camera's side; this resets the phone's side too.
+                AppLog.add("USB: clear-halt ${cleared.joinToString(" ")}, set-interface -> ${conn.setInterface(iface)}")
             }
-            // Clearing a halt over the control pipe only resets the camera's side; this resets the phone's side too.
-            AppLog.add("USB: clear-halt ${cleared.joinToString(" ")}, set-interface -> ${conn.setInterface(iface)}")
             val buf = ByteArray(maxOf(bulkIn.maxPacketSize, 512))
             var drained = 0
             repeat(MAX_DRAIN_READS) {
