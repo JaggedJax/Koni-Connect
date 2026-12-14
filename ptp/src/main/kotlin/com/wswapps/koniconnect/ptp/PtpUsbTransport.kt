@@ -28,8 +28,11 @@ interface UsbEndpoints : java.io.Closeable {
      */
     fun bulkWrite(data: ByteArray, timeoutMs: Int, startOfTransaction: Boolean = true)
 
-    /** Reads up to [buf].size bytes from bulk-IN; returns the count, or throws [IOException] on error/timeout. */
-    fun bulkRead(buf: ByteArray, timeoutMs: Int): Int
+    /**
+     * Reads up to [buf].size bytes from bulk-IN; returns the count, or throws [IOException] on error/timeout.
+     * [containerStart] is true while waiting for the first bytes of a container, when nothing is mid-transfer.
+     */
+    fun bulkRead(buf: ByteArray, timeoutMs: Int, containerStart: Boolean = false): Int
 
     /** Blocks up to [timeoutMs] for an interrupt-IN packet; returns bytes read or -1 on timeout, throws on error/detach. */
     fun interruptRead(buf: ByteArray, timeoutMs: Int): Int
@@ -111,7 +114,7 @@ class PtpUsbTransport(
         var data: ByteArrayOutputStream? = null
         var sawData = false
         while (true) {
-            val head = readExact(PtpUsb.HEADER_SIZE, timeout)
+            val head = readExact(PtpUsb.HEADER_SIZE, timeout, containerStart = true)
             val r = PtpReader(head)
             val length = r.u32()
             val type = r.u16()
@@ -162,9 +165,9 @@ class PtpUsbTransport(
     }
 
     /** Returns 1..max bytes, reading from USB only when no leftover is buffered. */
-    private fun readSome(max: Int, timeoutMs: Int): ByteArray {
+    private fun readSome(max: Int, timeoutMs: Int, containerStart: Boolean = false): ByteArray {
         if (pending.isEmpty()) {
-            val n = io.bulkRead(readBuf, timeoutMs)
+            val n = io.bulkRead(readBuf, timeoutMs, containerStart)
             if (n < 0) throw IOException("USB read failed")
             pending = readBuf.copyOf(n)
             if (n == 0) return pending // zero-length packet terminating a transfer
@@ -175,12 +178,12 @@ class PtpUsbTransport(
         return out
     }
 
-    private fun readExact(n: Int, timeoutMs: Int): ByteArray {
+    private fun readExact(n: Int, timeoutMs: Int, containerStart: Boolean = false): ByteArray {
         val out = ByteArray(n)
         var got = 0
         var zeroReads = 0
         while (got < n) {
-            val chunk = readSome(n - got, timeoutMs)
+            val chunk = readSome(n - got, timeoutMs, containerStart && got == 0)
             if (chunk.isEmpty()) {
                 if (++zeroReads > MAX_EMPTY_READS) throw IOException("Unexpected empty USB reads")
                 continue

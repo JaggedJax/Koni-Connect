@@ -16,6 +16,7 @@ private class FakeUsb(private val reply: (PtpUsb.Container, ByteArray?) -> List<
     val readTimeouts = mutableListOf<Int>()
     val writeTimeouts = mutableListOf<Int>()
     val writeStarts = mutableListOf<Boolean>()
+    val readStarts = mutableListOf<Boolean>()
     @Volatile var interrupt: () -> Int = { Thread.sleep(20); -1 }
     @Volatile var onClearInterruptHalt: () -> Unit = {}
     val interruptHaltsCleared = java.util.concurrent.atomic.AtomicInteger()
@@ -36,8 +37,9 @@ private class FakeUsb(private val reply: (PtpUsb.Container, ByteArray?) -> List<
         }
     }
 
-    override fun bulkRead(buf: ByteArray, timeoutMs: Int): Int {
+    override fun bulkRead(buf: ByteArray, timeoutMs: Int, containerStart: Boolean): Int {
         readTimeouts += timeoutMs
+        readStarts += containerStart
         val p = inQueue.poll(minOf(timeoutMs, 200).toLong(), java.util.concurrent.TimeUnit.MILLISECONDS) ?: throw IOException("timeout")
         p.copyInto(buf)
         return p.size
@@ -193,5 +195,12 @@ class PtpUsbTransportTest {
         PtpUsbTransport(usb).transact(PtpOperation(OpCode.SET_DEVICE_PROP_VALUE, listOf(0x5001)), 2, dataOut = ByteArray(150_000))
         assertEquals(true, usb.writeStarts.first())
         assertTrue(usb.writeStarts.drop(1).isNotEmpty() && usb.writeStarts.drop(1).none { it })
+    }
+
+    @Test fun onlyReadsWaitingForANewContainerAreMarkedAsSuch() = runBlocking {
+        val usb = FakeUsb { c, _ -> listOf(PtpUsb.encode(PtpUsb.Type.DATA, c.code, c.transactionId, ByteArray(20_000)), ok(c.transactionId)) }
+        PtpUsbTransport(usb).transact(PtpOperation(OpCode.GET_OBJECT, listOf(1)), 3)
+        // Data header, two body packets, response header.
+        assertEquals(listOf(true, false, false, true), usb.readStarts)
     }
 }

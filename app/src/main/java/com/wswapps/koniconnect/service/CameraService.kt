@@ -76,6 +76,7 @@ class CameraService : Service() {
             if (c is ConnectionState.Idle || c is ConnectionState.Disconnected) {
                 // With sync on and the phone put away, say so when the camera drops for good; the ongoing one is going away.
                 if (c is ConnectionState.Disconnected && hadSession && syncOn && !fg) notifyStopped()
+                hadSession = false // once per drop; later emissions before the service stops must not alert again
                 stopSelfAndNotification()
                 return@collect
             }
@@ -230,6 +231,7 @@ class CameraService : Service() {
     private fun notifyStopped() {
         val n = NotificationCompat.Builder(this, ALERT_CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
+            .setOnlyAlertOnce(true)
             .setContentTitle(getString(R.string.service_sync_stopped_title))
             .setContentText(getString(R.string.service_sync_stopped_text))
             .setContentIntent(open())

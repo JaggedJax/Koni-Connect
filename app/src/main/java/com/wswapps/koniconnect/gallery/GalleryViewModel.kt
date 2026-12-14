@@ -106,7 +106,8 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 val c = manager.client
                 if (on && c != null && !_state.value.loading) {
                     queue.enqueue(newItems(auto = true))
-                    nikon.backgroundSync.markCaughtUp(c)
+                    // Only a listing of this session that worked covers the card; otherwise background sync lists it.
+                    if (c === client && _state.value.error == null) nikon.backgroundSync.markCaughtUp(c)
                 }
             }
         }

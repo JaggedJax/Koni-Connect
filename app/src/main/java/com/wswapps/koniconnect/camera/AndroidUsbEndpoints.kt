@@ -81,15 +81,23 @@ class AndroidUsbEndpoints private constructor(
     }
 
     /**
-     * A blocked transfer can't be cancelled, so the wait is cut into slices and [close] takes effect at the next
-     * one. A slice that ends with nothing received loses nothing; a fast failure is a real error.
+     * A blocked transfer can't be cancelled. While waiting for a new container (a busy or hung camera), the wait
+     * is cut into slices so [close] takes effect at the next one. Each slice asks for one packet, which arrives
+     * whole or not at all, so a slice that times out loses nothing. Reads inside a container use the full buffer
+     * and timeout, since a timeout partway through a multi-packet read would drop what it had received.
      */
-    override fun bulkRead(buf: ByteArray, timeoutMs: Int): Int {
+    override fun bulkRead(buf: ByteArray, timeoutMs: Int, containerStart: Boolean): Int {
+        if (!containerStart) {
+            val n = transfer { conn.bulkTransfer(bulkIn, buf, buf.size, timeoutMs) }
+            if (n < 0) throw IOException(if (closed.get()) "USB closed" else "USB read failed or timed out")
+            return n
+        }
+        val len = minOf(buf.size, maxPacketSize)
         var left = if (timeoutMs <= 0) Int.MAX_VALUE else timeoutMs
         while (true) {
             val slice = minOf(left, READ_SLICE_MS)
             val started = System.nanoTime()
-            val n = transfer { conn.bulkTransfer(bulkIn, buf, buf.size, slice) }
+            val n = transfer { conn.bulkTransfer(bulkIn, buf, len, slice) }
             if (n >= 0) return n
             if (closed.get()) throw IOException("USB closed")
             val ms = (System.nanoTime() - started) / 1_000_000
@@ -108,7 +116,7 @@ class AndroidUsbEndpoints private constructor(
         return n
     }
 
-    /** Marks the endpoints closed. A blocked write is not interrupted; the last transfer to return releases. */
+    /** Marks the endpoints closed. A blocked write or mid-container read is not interrupted; the last transfer to return releases. */
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         if (inFlight.get() == 0) release()

@@ -46,7 +46,12 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
     private var job: Job? = null
     private var usbSession = false
+
+    /** Written by the connect coroutine, read by the attach/detach receiver on the main thread. */
+    @Volatile
     private var usbDeviceName: String? = null
+    @Volatile
+    private var usbModel: Pair<Int, Int>? = null
 
     /** Set when the cable was pulled, so the end of the session is reported as such. */
     @Volatile
@@ -327,10 +332,12 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
             // Never replace a live session, and ignore a repeat trigger (button, attach intent, auto-connect) for the
             // device already being connected. Anything else is stale, a Wi-Fi attempt or a USB session whose cable was
             // pulled (its teardown is still running): a cable beats it.
+            val connected = _state.value is ConnectionState.Connected
+            // Still connecting: the retry loop already looks up a camera that re-enumerated after a reset.
+            if (usbSession && !connected && (usbDeviceName == device.deviceName || usbModel == device.vendorId to device.productId)) return
             val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
             val gone = usbSession && (usbDetached || usb.deviceList[usbDeviceName] == null)
-            if (_state.value is ConnectionState.Connected && !gone) return
-            if (usbSession && usbDeviceName == device.deviceName && !gone) return
+            if (connected && !gone) return
             AppLog.add("USB camera attached; replacing the current attempt")
             job?.cancel()
             client?.let { c -> scope.launch(Dispatchers.IO) { runCatching { c.abort() } } }
@@ -341,6 +348,7 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         prefs.lastMethod = METHOD_USB
         usbSession = true
         usbDeviceName = device.deviceName
+        usbModel = device.vendorId to device.productId
         usbDetached = false
         resumeOnForeground = false
         AppLog.add("Connecting via USB")
@@ -372,6 +380,7 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
             usbDetached = false
             device = awaitUsbCamera(usb, device, if (i > 0) USB_REAPPEAR_MS else 0L) ?: throw UsbUnpluggedException(last)
             usbDeviceName = device.deviceName
+            usbModel = device.vendorId to device.productId
             try {
                 val granted = withTimeoutOrNull(USB_PERMISSION_TIMEOUT_MS) { usb.awaitPermission(context, device) }
                 if (granted != true) throw SecurityException(if (granted == null) "USB permission request timed out" else "USB permission denied")

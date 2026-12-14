@@ -73,13 +73,17 @@ class BackgroundSync(
     private suspend fun follow(c: PtpIpClient) {
         try {
             queue.attach(c.deviceInfo.serialNumber)
-            // Card traffic only while auto-download is on, including when it is switched on after connecting.
-            queue.prefs.autoDownloadFlow.collectLatest { on ->
-                if (!on) return@collectLatest
-                coroutineScope {
-                    launch { c.events.collect { onEvent(c, it) } }
-                    launch { pollCameraSelected(c) }
-                    catchUp(c)
+            coroutineScope {
+                // Camera-marked pictures follow their own setting, as in the gallery.
+                launch { pollCameraSelected(c) }
+                // New pictures and the catch-up listing only while auto-download is on, including when it is
+                // switched on after connecting.
+                queue.prefs.autoDownloadFlow.collectLatest { on ->
+                    if (!on) return@collectLatest
+                    coroutineScope {
+                        launch { c.events.collect { onEvent(c, it) } }
+                        catchUp(c)
+                    }
                 }
             }
         } catch (e: CancellationException) {
