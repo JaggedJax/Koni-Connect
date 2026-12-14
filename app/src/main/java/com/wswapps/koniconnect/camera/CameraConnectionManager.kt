@@ -134,8 +134,10 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         // Some cameras ignore Wi-Fi PTP/IP while a USB cable is connected; note it for the log.
         if (findUsbCamera() != null) AppLog.add("A USB camera is still attached; the camera may ignore Wi-Fi until the cable is removed")
         job = scope.launch {
+            var joinedOk = false
             try {
                 val net = joinNetwork(mode, target, quiet = false)
+                joinedOk = true
                 _state.value = ConnectionState.Connecting
                 var c = connectWithRetry(net)
                 saveCamera(c, mode, target)
@@ -146,7 +148,8 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                learnTarget(mode, target)
+                if (joinedOk) learnTarget(mode, target)
+                else if (e is CameraNetworkException && target.ssid.isNotBlank() && prefs.saved == null) prefs.learnedTarget = null
                 teardown(e)
             }
         }
@@ -208,9 +211,11 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
     private suspend fun connectWithRetry(net: Network, quiet: Boolean = false): PtpIpClient {
         val start = System.currentTimeMillis()
         var attempt = 0
+        // Short timeout only while nothing answers the TCP connect; a camera that answered gets the full time.
+        var probing = false
         while (true) {
             try {
-                return connectOnce(net, if (attempt == 0) PtpIpTransport.DEFAULT_TIMEOUT_MS else PROBE_TIMEOUT_MS)
+                return connectOnce(net, if (probing) PROBE_TIMEOUT_MS else PtpIpTransport.DEFAULT_TIMEOUT_MS)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -218,11 +223,14 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
                 if (attempt <= 3 || attempt % 10 == 0) AppLog.add("Handshake attempt $attempt failed: $e")
                 if (isNetworkBindBlocked(e) || isOffNetwork(e)) throw e
                 if (e is PtpInitException) {
+                    probing = false
                     if (System.currentTimeMillis() - start >= PREVIOUS_SESSION_WAIT_MS) throw e
                     if (!quiet) _state.value = ConnectionState.FinishingPrevious
                     delay(1_000)
                 } else {
-                    if (!netUp || System.currentTimeMillis() - start >= CAMERA_READY_WAIT_MS) throw e
+                    val silent = e is java.net.SocketTimeoutException || e is java.net.ConnectException
+                    if (!silent || !netUp || System.currentTimeMillis() - start >= CAMERA_READY_WAIT_MS) throw e
+                    probing = true
                     delay(1_000)
                 }
             }

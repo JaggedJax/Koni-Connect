@@ -96,20 +96,20 @@ class CameraNetwork(context: Context) {
     }
 
     /** Last signal strength (dBm) and when it was seen; shown if the link drops. */
+    private class Signal(val dbm: Int, val at: Long)
+
     @Volatile
-    private var lastRssi: Int? = null
-    @Volatile
-    private var lastRssiAt = 0L
+    private var lastSignal: Signal? = null
 
     private fun noteSignal(caps: NetworkCapabilities) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         val info = caps.transportInfo as? WifiInfo ?: return
-        info.rssi.takeIf { it > -127 }?.let { lastRssi = it; lastRssiAt = System.currentTimeMillis() }
+        info.rssi.takeIf { it > -127 }?.let { lastSignal = Signal(it, System.currentTimeMillis()) }
     }
 
     /** Signal at the last report, for the log. */
     fun signalSummary(): String =
-        lastRssi?.let { "$it dBm ${(System.currentTimeMillis() - lastRssiAt) / 1000} s ago" } ?: "unknown"
+        lastSignal?.let { "${it.dbm} dBm ${(System.currentTimeMillis() - it.at) / 1000} s ago" } ?: "unknown"
 
     /**
      * Manual flow: waits, with no time limit, for an already-joined Wi-Fi network on the camera subnet
@@ -119,6 +119,7 @@ class CameraNetwork(context: Context) {
     suspend fun awaitJoined(onRejected: () -> Unit, onLost: () -> Unit): Network {
         release()
         joined = null
+        lastSignal = null
         val request = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
         val candidates = Channel<Network>(Channel.UNLIMITED)
         val seen = java.util.Collections.synchronizedSet(HashSet<Network>())
@@ -173,6 +174,7 @@ class CameraNetwork(context: Context) {
         check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) { "In-app join needs Android 10+" }
         release()
         joined = null
+        lastSignal = null
         val spec = WifiNetworkSpecifier.Builder().apply {
             if (target.ssid.isBlank()) {
                 setSsidPattern(PatternMatcher(CameraSubnet.SSID_PREFIX, PatternMatcher.PATTERN_PREFIX))
