@@ -34,8 +34,17 @@ class PtpSessionTest {
         assertEquals(ResponseCode.INVALID_OBJECT_HANDLE, e.code)
     }
 
-    @Test fun sessionAlreadyOpenIsOk() = runTest {
-        PtpSession(FakeTransport { PtpResult(ResponseCode.SESSION_ALREADY_OPEN) }).openSession()
+    @Test fun sessionStillOpenAfterClosingItFails() = runTest {
+        val e = assertFailsWith<PtpResponseException> { PtpSession(FakeTransport { PtpResult(ResponseCode.SESSION_ALREADY_OPEN) }).openSession() }
+        assertEquals(ResponseCode.SESSION_ALREADY_OPEN, e.code)
+    }
+
+    @Test fun failedCloseOfStaleSessionIsThrown() = runTest {
+        val t = FakeTransport { op ->
+            if (op.code == OpCode.CLOSE_SESSION) throw java.io.IOException("USB closed") else PtpResult(ResponseCode.SESSION_ALREADY_OPEN)
+        }
+        assertFailsWith<java.io.IOException> { PtpSession(t).openSession() }
+        assertEquals(listOf(0L, 1L), t.tids)
     }
 
     @Test fun staleSessionIsClosedAndReopenedWithFreshIds() = runTest {

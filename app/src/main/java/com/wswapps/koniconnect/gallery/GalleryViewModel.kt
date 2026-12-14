@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -97,6 +98,12 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                     else viewModelScope.launch { fetchCameraSelected(c) }
                 }
                 c.events.collect { handleEvent(c, it) }
+            }
+        }
+        // Switching auto-download on after connecting queues what is already new on the card.
+        viewModelScope.launch {
+            queue.prefs.autoDownloadFlow.drop(1).collect { on ->
+                if (on && manager.client != null && !_state.value.loading) queue.enqueue(newItems(auto = true))
             }
         }
         // Reload once a delete-after-download run finishes so removed files leave the grid.

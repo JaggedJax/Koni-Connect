@@ -105,15 +105,17 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
 
     /**
      * The cable was pulled: end an open session at once instead of waiting for a transfer to fail, which also
-     * releases the interface. While still connecting nothing is cancelled; the camera may be re-enumerating
-     * after a reset, and the retry loop looks it up again.
+     * releases the interface. While still connecting nothing is cancelled or flagged; the camera may be
+     * re-enumerating after a reset, and the retry loop looks it up again.
      */
     private fun onUsbDetached(device: UsbDevice?) {
         if (!usbSession || job?.isActive != true) return
         if (device != null && device.deviceName != usbDeviceName) return
-        AppLog.add("USB camera detached")
+        val c = client
+        AppLog.add(if (c != null) "USB camera detached" else "USB camera detached while connecting; the retry looks for it again")
+        if (c == null) return
         usbDetached = true
-        client?.let { c -> scope.launch(Dispatchers.IO) { runCatching { c.abort() } } }
+        scope.launch(Dispatchers.IO) { runCatching { c.abort() } }
     }
 
     /** Joins a camera Wi-Fi network and opens a PTP/IP session; [target] is ignored in [JoinMode.Manual]. */
@@ -363,6 +365,7 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         var last: Exception? = null
         for ((i, reset) in USB_ATTEMPT_RESETS.withIndex()) {
             if (i > 0) delay(USB_RETRY_DELAY_MS * i)
+            usbDetached = false
             device = awaitUsbCamera(usb, device, if (i > 0) USB_REAPPEAR_MS else 0L) ?: throw UsbUnpluggedException(last)
             usbDeviceName = device.deviceName
             try {

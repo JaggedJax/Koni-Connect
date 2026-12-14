@@ -1,7 +1,6 @@
 package com.wswapps.koniconnect.ptp
 
 import java.io.Closeable
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
@@ -67,23 +66,20 @@ open class PtpSession(private val transport: PtpTransport, private val sessionId
     /**
      * Opens the session. A camera that still holds one from an earlier connection answers "already open":
      * close that session and open a fresh one, since transaction IDs would otherwise be out of step with it.
+     * If closing it fails at the transport level the connection is gone and that failure is thrown; if the
+     * camera still says "already open" afterwards the IDs can't be trusted, so that is a failure too.
      */
     suspend fun openSession() {
         var res = openOnce()
         if (res.responseCode == ResponseCode.SESSION_ALREADY_OPEN) {
             logger?.invoke("Camera still has a session open; closing it and opening a new one")
-            try {
-                transactRaw(PtpOperation(OpCode.CLOSE_SESSION))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logger?.invoke("CloseSession of the stale session failed: $e")
-            }
+            val closed = transactRaw(PtpOperation(OpCode.CLOSE_SESSION))
+            logger?.invoke("CloseSession of the stale session: response 0x%04X".format(closed.responseCode))
             delay(REOPEN_DELAY_MS)
             nextTid = 0
             res = openOnce()
         }
-        if (res.responseCode != ResponseCode.OK && res.responseCode != ResponseCode.SESSION_ALREADY_OPEN) {
+        if (res.responseCode != ResponseCode.OK) {
             logger?.invoke("OpenSession failed, response 0x%04X".format(res.responseCode))
             throw PtpResponseException(res.responseCode, OpCode.OPEN_SESSION)
         }

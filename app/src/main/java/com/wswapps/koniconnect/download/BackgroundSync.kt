@@ -12,6 +12,7 @@ import com.wswapps.koniconnect.ptp.PtpIpClient
 import com.wswapps.koniconnect.ptp.PtpPriority
 import com.wswapps.koniconnect.ptp.PtpResponseException
 import com.wswapps.koniconnect.settings.AppLog
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +43,7 @@ class BackgroundSync(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val galleries = MutableStateFlow(0)
-    private var caughtUp: PtpIpClient? = null
+    private var caughtUp = WeakReference<PtpIpClient>(null)
 
     fun galleryOpened() = galleries.update { it + 1 }
 
@@ -67,7 +68,8 @@ class BackgroundSync(
             coroutineScope {
                 launch { c.events.collect { onEvent(c, it) } }
                 launch { pollCameraSelected(c) }
-                if (queue.prefs.autoDownload && caughtUp !== c) catchUp(c)
+                // Whenever auto-download is on, including when it is switched on after connecting.
+                launch { queue.prefs.autoDownloadFlow.collectLatest { on -> if (on) catchUp(c) } }
             }
         } catch (e: CancellationException) {
             throw e
@@ -76,20 +78,23 @@ class BackgroundSync(
         }
     }
 
-    /** Lists the whole card once per connection and queues what is new. */
+    /** Lists the whole card once per connection and queues what is new; a failed listing is tried again. */
     private suspend fun catchUp(c: PtpIpClient) {
-        try {
-            keepAwake.hold {
-                val (items, complete) = withContext(PtpPriority.LISTING) { listCard(c) }
-                queue.offerListing(c, items, complete)
-                caughtUp = c
-                val saved = queue.downloaded.value
-                queue.enqueue(items.filter { it.live && it.key !in saved && queue.prefs.acceptsAuto(it) })
+        while (caughtUp.get() !== c) {
+            try {
+                keepAwake.hold {
+                    val (items, complete) = withContext(PtpPriority.LISTING) { listCard(c) }
+                    queue.offerListing(c, items, complete)
+                    caughtUp = WeakReference(c)
+                    val saved = queue.downloaded.value
+                    queue.enqueue(items.filter { it.live && it.key !in saved && queue.prefs.acceptsAuto(it) })
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.add("Background card listing failed, trying again shortly: $e")
+                delay(CATCH_UP_RETRY_MS)
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AppLog.add("Background card listing failed: $e")
         }
     }
 
@@ -176,5 +181,6 @@ class BackgroundSync(
     private companion object {
         const val SELECTED_POLL_MS = 15_000L
         const val HANDOVER_MS = 1_500L
+        const val CATCH_UP_RETRY_MS = 30_000L
     }
 }

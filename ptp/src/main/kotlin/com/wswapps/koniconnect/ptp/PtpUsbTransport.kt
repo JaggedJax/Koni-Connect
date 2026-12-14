@@ -29,6 +29,9 @@ interface UsbEndpoints : java.io.Closeable {
 
     /** Blocks up to [timeoutMs] for an interrupt-IN packet; returns bytes read or -1 on timeout, throws on error/detach. */
     fun interruptRead(buf: ByteArray, timeoutMs: Int): Int
+
+    /** Clears a stall on the interrupt-IN endpoint, without disturbing transfers on the other endpoints. */
+    fun clearInterruptHalt() {}
 }
 
 /** PTP over a USB cable. Same PTP operations as PTP/IP, wrapped in bulk containers. */
@@ -48,7 +51,8 @@ class PtpUsbTransport(
 
     /**
      * Polls the interrupt endpoint for events. A stalled or glitching interrupt pipe must not end a session
-     * whose bulk pipe works (keep-alive polling notices that), so only repeated errors close the transport.
+     * whose bulk pipe works (keep-alive polling notices that): each error clears the halt, and only errors that
+     * keep coming back despite that (a camera that is gone) close the transport.
      */
     fun startEventLoop() {
         scope.launch {
@@ -63,6 +67,8 @@ class PtpUsbTransport(
                     if (c.type == PtpUsb.Type.EVENT) _events.tryEmit(PtpEvent(c.code, PtpUsb.params(c.payload)))
                 } catch (e: Exception) {
                     if (closed) return@launch
+                    // A stalled pipe fails at once on every poll until it is un-stalled.
+                    runCatching { io.clearInterruptHalt() }
                     if (++errors >= MAX_EVENT_ERRORS) {
                         PtpSession.logger?.invoke("USB event endpoint failed $errors times: $e")
                         fail(e)

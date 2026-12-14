@@ -4,6 +4,9 @@ import android.content.Context
 import com.wswapps.koniconnect.ptp.CardItem
 import com.wswapps.koniconnect.ptp.MediaKind
 import java.time.LocalDate
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** Which files "Download all new" picks up. */
 enum class FileMode(val accepts: (MediaKind) -> Boolean) {
@@ -32,7 +35,15 @@ class DownloadPrefs(context: Context) {
     /** Queues new files of the chosen type on connect and whenever the camera reports one. Off by default. */
     var autoDownload: Boolean
         get() = prefs.getBoolean(KEY_AUTO, false)
-        set(v) = prefs.edit().putBoolean(KEY_AUTO, v).apply()
+        set(v) {
+            prefs.edit().putBoolean(KEY_AUTO, v).apply()
+            _autoDownloadFlow.value = v
+        }
+
+    private val _autoDownloadFlow = MutableStateFlow(prefs.getBoolean(KEY_AUTO, false))
+
+    /** [autoDownload] as a flow, so a switch turned on after connecting can start a catch-up. */
+    val autoDownloadFlow: StateFlow<Boolean> = _autoDownloadFlow.asStateFlow()
 
     /** Downloads the pictures marked on the camera with "Select to send to smart device". On by default. */
     var cameraSelected: Boolean

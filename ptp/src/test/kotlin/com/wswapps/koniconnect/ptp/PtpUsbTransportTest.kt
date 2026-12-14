@@ -16,6 +16,8 @@ private class FakeUsb(private val reply: (PtpUsb.Container, ByteArray?) -> List<
     val readTimeouts = mutableListOf<Int>()
     val writeTimeouts = mutableListOf<Int>()
     @Volatile var interrupt: () -> Int = { Thread.sleep(20); -1 }
+    @Volatile var onClearInterruptHalt: () -> Unit = {}
+    val interruptHaltsCleared = java.util.concurrent.atomic.AtomicInteger()
     private val inQueue = LinkedBlockingQueue<ByteArray>()
     @Volatile var closed = false
 
@@ -42,6 +44,11 @@ private class FakeUsb(private val reply: (PtpUsb.Container, ByteArray?) -> List<
     override fun interruptRead(buf: ByteArray, timeoutMs: Int): Int {
         if (closed) throw IOException("detached")
         return interrupt()
+    }
+
+    override fun clearInterruptHalt() {
+        interruptHaltsCleared.incrementAndGet()
+        onClearInterruptHalt()
     }
 
     override fun close() { closed = true }
@@ -163,5 +170,19 @@ class PtpUsbTransportTest {
         assertTrue(t.closedSignal.await() is IOException)
         repeat(50) { if (!usb.closed) Thread.sleep(20) }
         assertTrue(usb.closed)
+    }
+
+    @Test fun stalledInterruptPipeIsClearedAndTheSessionSurvives() = runBlocking {
+        val usb = FakeUsb { c, _ -> listOf(ok(c.transactionId)) }
+        val stalled = java.util.concurrent.atomic.AtomicBoolean(true)
+        usb.interrupt = { if (stalled.get()) throw IOException("stalled") else { Thread.sleep(20); -1 } }
+        usb.onClearInterruptHalt = { stalled.set(false) }
+        val t = PtpUsbTransport(usb)
+        t.startEventLoop()
+        Thread.sleep(1_500)
+        assertTrue(usb.interruptHaltsCleared.get() >= 1)
+        assertTrue(!t.closedSignal.isCompleted)
+        assertEquals(ResponseCode.OK, t.transact(PtpOperation(OpCode.DELETE_OBJECT, listOf(1)), 1).responseCode)
+        t.close()
     }
 }

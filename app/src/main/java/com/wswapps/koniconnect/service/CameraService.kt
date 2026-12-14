@@ -149,9 +149,10 @@ class CameraService : Service() {
 
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(CHANNEL, getString(R.string.service_channel), NotificationManager.IMPORTANCE_LOW),
-            )
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.service_channel), NotificationManager.IMPORTANCE_LOW))
+            // Audible, unlike the quiet ongoing status: this one has to reach someone with the phone in a pocket.
+            manager.createNotificationChannel(NotificationChannel(ALERT_CHANNEL, getString(R.string.service_alert_channel), NotificationManager.IMPORTANCE_DEFAULT))
         }
     }
 
@@ -218,7 +219,7 @@ class CameraService : Service() {
 
     /** The camera went away while sync was on and the phone was put away: a normal, dismissible notification. */
     private fun notifyStopped() {
-        val n = NotificationCompat.Builder(this, CHANNEL)
+        val n = NotificationCompat.Builder(this, ALERT_CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
             .setContentTitle(getString(R.string.service_sync_stopped_title))
             .setContentText(getString(R.string.service_sync_stopped_text))
@@ -253,6 +254,7 @@ class CameraService : Service() {
 
     private companion object {
         const val CHANNEL = "camera"
+        const val ALERT_CHANNEL = "sync_alerts"
         const val NOTIFICATION_ID = 1
         const val DONE_NOTIFICATION_ID = 2
         const val STOPPED_NOTIFICATION_ID = 3

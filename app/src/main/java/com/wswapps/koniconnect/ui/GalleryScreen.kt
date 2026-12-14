@@ -170,6 +170,8 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
         rationale = true
     }
+    // Sync that was switched on before notifications mattered (an update) still needs the permission.
+    LaunchedEffect(Unit) { if (vm.queue.prefs.autoDownload) ensureNotifications() }
     var afterStorage by remember { mutableStateOf<(() -> Unit)?>(null) }
     val storagePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         val action = afterStorage
