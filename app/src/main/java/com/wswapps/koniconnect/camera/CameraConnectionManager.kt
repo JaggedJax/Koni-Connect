@@ -245,12 +245,15 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
                 }
             }
         }
-        val mayPrompt = mode == JoinMode.InApp && target.ssid.isBlank()
         var backoff = NETWORK_BACKOFF_MIN_MS
         var networkAttempts = 0
         var lastNeeded = System.currentTimeMillis()
         while (true) {
             if (needsConnection()) lastNeeded = System.currentTimeMillis()
+            // The camera's network name may have been saved during the session (location granted); use it at once.
+            val t = prefs.saved?.takeIf { it.serial == serial && it.ssid.isNotBlank() }?.target ?: target
+            val exact = t.ssid.isNotBlank()
+            val mayPrompt = mode == JoinMode.InApp && !exact
             // Read each pass so a settings change applies at once. Grace "never" retries forever; with sync on the
             // window is at least SYNC_GIVE_UP_AFTER_MS, so a camera switched off for the day still ends the session.
             val grace = appPrefs.backgroundGraceMinutes
@@ -264,14 +267,19 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
             networkAttempts++
             _state.value = ConnectionState.Reconnecting(model, serial, ++attempt)
             AppLog.add("Network-level reconnect attempt $attempt")
+            // An exact request joins silently the moment Android's scans find the camera, so keep one open for
+            // longer rather than cancelling and re-sending it every 30 s with gaps in between.
+            val attemptMs = if (mode == JoinMode.InApp && exact) EXACT_ATTEMPT_MS else NETWORK_ATTEMPT_MS
+            val started = System.currentTimeMillis()
             net = try {
-                withTimeoutOrNull(NETWORK_ATTEMPT_MS) { joinNetwork(mode, target, quiet = true, timeoutMs = NETWORK_ATTEMPT_MS.toInt()) }
+                withTimeoutOrNull(attemptMs) { joinNetwork(mode, t, quiet = true, timeoutMs = attemptMs.toInt()) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 AppLog.add("Rejoin failed: $e")
                 null
             }
+            if (net == null) AppLog.add("Camera network not found within ${(System.currentTimeMillis() - started) / 1000} s")
             if (net != null) {
                 try {
                     return connectOnce(net).also { AppLog.add("Network-level reconnect succeeded (attempt $attempt)") }
@@ -280,6 +288,11 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
                 } catch (e: Exception) {
                     AppLog.add("Handshake after rejoin failed: $e")
                 }
+            }
+            // The long exact request already waited; just a short pause before the next one.
+            if (exact && net == null) {
+                delay(NETWORK_BACKOFF_MIN_MS)
+                continue
             }
             delay(backoff)
             val idleMs = System.currentTimeMillis() - lastNeeded
@@ -513,6 +526,7 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         const val NETWORK_BACKOFF_MIN_MS = 2_000L
         const val NETWORK_BACKOFF_MAX_MS = 30_000L
         const val NETWORK_ATTEMPT_MS = 30_000L
+        const val EXACT_ATTEMPT_MS = 120_000L
         const val GIVE_UP_AFTER_MS = 2 * 60_000L
         const val SYNC_GIVE_UP_AFTER_MS = 3 * 60 * 60_000L
         const val LONG_BACKOFF_AFTER_MS = 10 * 60_000L
