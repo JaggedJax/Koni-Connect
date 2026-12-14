@@ -59,7 +59,7 @@ class AndroidUsbEndpoints private constructor(
                 AppLog.add("USB: bulk write failed after $ms ms ($off/${data.size} bytes sent)")
                 // A fast failure before anything of the transaction was sent is a stalled or out-of-step endpoint: reset it and try once more.
                 if (startOfTransaction && off == 0 && ms < timeoutMs / 2) {
-                    unstall(bulkOut, resetInterface = true)
+                    unstall(bulkOut, resetInterface = false)
                     val again = System.nanoTime()
                     n = transfer { conn.bulkTransfer(bulkOut, chunk, chunk.size, timeoutMs) }
                     ms = (System.nanoTime() - again) / 1_000_000

@@ -88,14 +88,13 @@ class BackgroundSync(
                 coroutineScope {
                     // Camera-marked pictures follow their own setting, as in the gallery.
                     launch { pollCameraSelected(c) }
+                    // Outside the switch below, so toggling it can't cancel a photo's lookup half way.
+                    launch { for (ev in added) onEvent(c, ev) }
                     // New pictures and the catch-up listing only while auto-download is on, including when it is
                     // switched on after connecting.
                     queue.prefs.autoDownloadFlow.collectLatest { on ->
                         if (!on) return@collectLatest
-                        coroutineScope {
-                            launch { for (ev in added) onEvent(c, ev) }
-                            catchUp(c)
-                        }
+                        catchUp(c)
                     }
                 }
             } catch (e: CancellationException) {
@@ -114,10 +113,12 @@ class BackgroundSync(
                 keepAwake.hold {
                     val (items, complete) = withContext(PtpPriority.LISTING) { listCard(c) }
                     queue.offerListing(c, items, complete)
-                    caughtUp = WeakReference(c)
                     val saved = queue.downloaded.value
                     queue.enqueue(items.filter { it.live && it.key !in saved && queue.prefs.acceptsAuto(it) })
+                    // A listing that skipped refused objects is looked at again, so those photos aren't missed.
+                    if (complete) caughtUp = WeakReference(c) else AppLog.add("Background card listing incomplete, trying again shortly")
                 }
+                if (caughtUp.get() !== c) delay(CATCH_UP_RETRY_MS)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
