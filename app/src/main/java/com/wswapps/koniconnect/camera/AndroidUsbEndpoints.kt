@@ -80,10 +80,22 @@ class AndroidUsbEndpoints private constructor(
         }
     }
 
+    /**
+     * A blocked transfer can't be cancelled, so the wait is cut into slices and [close] takes effect at the next
+     * one. A slice that ends with nothing received loses nothing; a fast failure is a real error.
+     */
     override fun bulkRead(buf: ByteArray, timeoutMs: Int): Int {
-        val n = transfer { conn.bulkTransfer(bulkIn, buf, buf.size, timeoutMs) }
-        if (n < 0) throw IOException(if (closed.get()) "USB closed" else "USB read failed or timed out")
-        return n
+        var left = if (timeoutMs <= 0) Int.MAX_VALUE else timeoutMs
+        while (true) {
+            val slice = minOf(left, READ_SLICE_MS)
+            val started = System.nanoTime()
+            val n = transfer { conn.bulkTransfer(bulkIn, buf, buf.size, slice) }
+            if (n >= 0) return n
+            if (closed.get()) throw IOException("USB closed")
+            val ms = (System.nanoTime() - started) / 1_000_000
+            left -= slice
+            if (left <= 0 || ms < slice / 2) throw IOException("USB read failed or timed out")
+        }
     }
 
     override fun interruptRead(buf: ByteArray, timeoutMs: Int): Int {
@@ -96,7 +108,7 @@ class AndroidUsbEndpoints private constructor(
         return n
     }
 
-    /** Marks the endpoints closed. A transfer blocked in the camera is not interrupted; the last one to return releases. */
+    /** Marks the endpoints closed. A blocked write is not interrupted; the last transfer to return releases. */
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         if (inFlight.get() == 0) release()
@@ -110,6 +122,8 @@ class AndroidUsbEndpoints private constructor(
 
     companion object {
         private const val MAX_WRITE = 16 * 1024
+        private const val READ_SLICE_MS = 3_000
+        private const val CLAIM_WAIT_MS = 5_000L
         private const val REQ_CLASS_OUT = 0x21
         private const val REQ_CLASS_IN = 0xA1
         private const val REQ_ENDPOINT_OUT = 0x02
@@ -143,9 +157,14 @@ class AndroidUsbEndpoints private constructor(
                     .format(device.manufacturerName ?: "?", device.productName ?: "?", device.vendorId, device.productId, device.interfaceCount, iface.id, iface.endpointCount),
             )
             val conn = manager.openDevice(device) ?: throw IOException("Could not open USB device")
-            if (!conn.claimInterface(iface, true)) {
-                conn.close()
-                throw IOException("Could not claim USB interface")
+            // The previous session may still be letting go of the interface.
+            val claimDeadline = System.nanoTime() + CLAIM_WAIT_MS * 1_000_000
+            while (!conn.claimInterface(iface, true)) {
+                if (System.nanoTime() >= claimDeadline) {
+                    conn.close()
+                    throw IOException("Could not claim USB interface")
+                }
+                Thread.sleep(250)
             }
             AppLog.add("USB: interface ${iface.id}, in=0x%02X out=0x%02X intr=%s maxPacket=%d, reset=%s".format(bulkIn.address, bulkOut.address, intr?.address?.let { "0x%02X".format(it) }, bulkIn.maxPacketSize, reset))
             try {

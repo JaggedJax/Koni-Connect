@@ -246,10 +246,11 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         var lastNeeded = System.currentTimeMillis()
         while (true) {
             if (needsConnection()) lastNeeded = System.currentTimeMillis()
-            // A session allowed to idle in the background keeps retrying for as long as it would have stayed open
-            // (forever when the grace setting is "never"). Read each pass so a settings change applies at once.
-            val grace = if (keepSessionAlive()) 0 else appPrefs.backgroundGraceMinutes
-            val giveUpAfter = if (grace <= 0) Long.MAX_VALUE else maxOf(GIVE_UP_AFTER_MS, grace * 60_000L)
+            // Read each pass so a settings change applies at once. Grace "never" retries forever; with sync on the
+            // window is at least SYNC_GIVE_UP_AFTER_MS, so a camera switched off for the day still ends the session.
+            val grace = appPrefs.backgroundGraceMinutes
+            val floor = if (keepSessionAlive()) SYNC_GIVE_UP_AFTER_MS else GIVE_UP_AFTER_MS
+            val giveUpAfter = if (grace <= 0) Long.MAX_VALUE else maxOf(floor, grace * 60_000L)
             if (System.currentTimeMillis() - lastNeeded > giveUpAfter || (mayPrompt && networkAttempts >= MAX_PROMPTING_ATTEMPTS)) {
                 AppLog.add("Giving up reconnecting")
                 teardown(CameraNetworkException(NetworkFailure.JoinFailed, "Camera Wi-Fi not found after reconnecting").initCause(cause))
@@ -276,7 +277,8 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
                 }
             }
             delay(backoff)
-            backoff = (backoff * 2).coerceAtMost(NETWORK_BACKOFF_MAX_MS)
+            val idleMs = System.currentTimeMillis() - lastNeeded
+            backoff = (backoff * 2).coerceAtMost(if (idleMs > LONG_BACKOFF_AFTER_MS) NETWORK_BACKOFF_LONG_MS else NETWORK_BACKOFF_MAX_MS)
         }
     }
 
@@ -322,11 +324,13 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
 
     fun connectUsb(device: UsbDevice) {
         if (job?.isActive == true) {
-            // Never replace an open session, and ignore a repeat trigger (button, attach intent, auto-connect) for the
-            // device already being connected. Anything else, a Wi-Fi attempt or a camera that re-enumerated under a
-            // new name, is stale: a cable beats it.
-            if (_state.value is ConnectionState.Connected) return
-            if (usbSession && usbDeviceName == device.deviceName) return
+            // Never replace a live session, and ignore a repeat trigger (button, attach intent, auto-connect) for the
+            // device already being connected. Anything else is stale, a Wi-Fi attempt or a USB session whose cable was
+            // pulled (its teardown is still running): a cable beats it.
+            val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
+            val gone = usbSession && (usbDetached || usb.deviceList[usbDeviceName] == null)
+            if (_state.value is ConnectionState.Connected && !gone) return
+            if (usbSession && usbDeviceName == device.deviceName && !gone) return
             AppLog.add("USB camera attached; replacing the current attempt")
             job?.cancel()
             client?.let { c -> scope.launch(Dispatchers.IO) { runCatching { c.abort() } } }
@@ -480,6 +484,9 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         const val NETWORK_BACKOFF_MAX_MS = 30_000L
         const val NETWORK_ATTEMPT_MS = 30_000L
         const val GIVE_UP_AFTER_MS = 2 * 60_000L
+        const val SYNC_GIVE_UP_AFTER_MS = 3 * 60 * 60_000L
+        const val LONG_BACKOFF_AFTER_MS = 10 * 60_000L
+        const val NETWORK_BACKOFF_LONG_MS = 120_000L
         const val MAX_PROMPTING_ATTEMPTS = 1
 
         /** Per USB attempt: whether to send a PTP Device Reset first. */

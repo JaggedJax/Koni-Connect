@@ -66,8 +66,8 @@ open class PtpSession(private val transport: PtpTransport, private val sessionId
     /**
      * Opens the session. A camera that still holds one from an earlier connection answers "already open":
      * close that session and open a fresh one, since transaction IDs would otherwise be out of step with it.
-     * If closing it fails at the transport level the connection is gone and that failure is thrown; if the
-     * camera still says "already open" afterwards the IDs can't be trusted, so that is a failure too.
+     * If closing it fails at the transport level the connection is gone and that failure is thrown. A camera that
+     * keeps saying "already open" (it holds the session for another host or ignores CloseSession) is used as it is.
      */
     suspend fun openSession() {
         var res = openOnce()
@@ -78,6 +78,10 @@ open class PtpSession(private val transport: PtpTransport, private val sessionId
             delay(REOPEN_DELAY_MS)
             nextTid = 0
             res = openOnce()
+            if (res.responseCode == ResponseCode.SESSION_ALREADY_OPEN) {
+                logger?.invoke("Camera keeps its session open after CloseSession; using it as it is")
+                return
+            }
         }
         if (res.responseCode != ResponseCode.OK) {
             logger?.invoke("OpenSession failed, response 0x%04X".format(res.responseCode))

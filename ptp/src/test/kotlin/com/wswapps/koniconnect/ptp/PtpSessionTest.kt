@@ -34,9 +34,10 @@ class PtpSessionTest {
         assertEquals(ResponseCode.INVALID_OBJECT_HANDLE, e.code)
     }
 
-    @Test fun sessionStillOpenAfterClosingItFails() = runTest {
-        val e = assertFailsWith<PtpResponseException> { PtpSession(FakeTransport { PtpResult(ResponseCode.SESSION_ALREADY_OPEN) }).openSession() }
-        assertEquals(ResponseCode.SESSION_ALREADY_OPEN, e.code)
+    @Test fun sessionThatStaysOpenAfterClosingItIsUsedAsIs() = runTest {
+        val t = FakeTransport { PtpResult(ResponseCode.SESSION_ALREADY_OPEN) }
+        PtpSession(t).openSession()
+        assertEquals(listOf(0L, 1L, 0L), t.tids)
     }
 
     @Test fun failedCloseOfStaleSessionIsThrown() = runTest {

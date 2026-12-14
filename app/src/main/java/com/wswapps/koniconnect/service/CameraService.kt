@@ -68,8 +68,11 @@ class CameraService : Service() {
         var last: Pair<SyncStatus, String>? = null
         var wasActive = false
         var hadSession = false
-        combine(manager.state, queue.state, app.foreground) { c, d, fg -> Triple(c, d, fg) }.collect { (c, d, fg) ->
-            val syncOn = queue.prefs.autoDownload
+        combine(manager.state, queue.state, app.foreground, queue.prefs.autoDownloadFlow) { c, d, fg, on -> listOf(c, d, fg, on) }.collect { v ->
+            val c = v[0] as ConnectionState
+            val d = v[1] as DownloadState
+            val fg = v[2] as Boolean
+            val syncOn = v[3] as Boolean
             if (c is ConnectionState.Idle || c is ConnectionState.Disconnected) {
                 // With sync on and the phone put away, say so when the camera drops for good; the ongoing one is going away.
                 if (c is ConnectionState.Disconnected && hadSession && syncOn && !fg) notifyStopped()
@@ -107,7 +110,10 @@ class CameraService : Service() {
         if (graceJob != null || minutes <= 0) return
         graceJob = scope.launch {
             delay(minutes * 60_000L)
-            if (app.downloadQueue.prefs.autoDownload) return@launch // sync was switched on meanwhile
+            if (app.downloadQueue.prefs.autoDownload) { // sync was switched on meanwhile
+                graceJob = null
+                return@launch
+            }
             AppLog.add("Closing the session after $minutes min in the background")
             app.connectionManager.disconnect(forBackground = true)
         }
