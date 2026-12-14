@@ -65,7 +65,7 @@ class CameraService : Service() {
         val manager = app.connectionManager
         val queue = app.downloadQueue
         val notifications = getSystemService(NotificationManager::class.java)
-        var last: SyncStatus? = null
+        var last: Pair<SyncStatus, String>? = null
         var wasActive = false
         var hadSession = false
         combine(manager.state, queue.state, app.foreground) { c, d, fg -> Triple(c, d, fg) }.collect { (c, d, fg) ->
@@ -88,8 +88,10 @@ class CameraService : Service() {
             // Sync keeps the session open for as long as it is on, however long the phone is put away.
             updateGrace(c is ConnectionState.Connected && !fg && !d.active && d.queued == 0 && !syncOn)
             val status = syncStatus(c, d, syncOn)
-            if (status == last) return@collect
-            last = status
+            // The camera's name arrives after the first notification is built, and not every status carries it.
+            val key = status to model
+            if (key == last) return@collect
+            last = key
             notifications.notify(NOTIFICATION_ID, build(status, d))
         }
     }
@@ -180,6 +182,7 @@ class CameraService : Service() {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
         when (status) {
+            SyncStatus.Connecting -> b.setContentTitle(getString(R.string.state_connecting))
             is SyncStatus.Reconnecting -> {
                 b.setContentTitle(getString(R.string.service_reconnecting, status.model))
                 if (status.syncOn) b.setContentText(getString(R.string.service_sync_resumes))

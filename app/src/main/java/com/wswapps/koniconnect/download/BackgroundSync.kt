@@ -49,7 +49,15 @@ class BackgroundSync(
 
     fun galleryClosed() = galleries.update { maxOf(0, it - 1) }
 
+    /** The gallery listed [c] and queued what is new, so closing it must not make the card be listed again. */
+    fun markCaughtUp(c: PtpIpClient) {
+        caughtUp = WeakReference(c)
+    }
+
     init {
+        // Photos taken while auto-download was off still need queuing when it comes back on, so each time
+        // it goes off the card counts as not caught up.
+        scope.launch { queue.prefs.autoDownloadFlow.collect { on -> if (!on) caughtUp = WeakReference(null) } }
         scope.launch {
             combine(manager.state, galleries) { s, g -> if (s is ConnectionState.Connected && g == 0) manager.client else null }
                 .distinctUntilChanged()
@@ -147,26 +155,30 @@ class BackgroundSync(
 
     /** Pictures marked "Select to send to smart device" raise no event, so look for marks now and then. */
     private suspend fun pollCameraSelected(c: PtpIpClient) {
-        val resolved = HashMap<Long, CardItem?>()
+        val resolved = HashMap<Long, CardItem>()
+        val notPhotos = HashSet<Long>()
         var last: List<Long>? = null
         while (manager.client === c) {
             if (queue.prefs.cameraSelected) {
                 try {
                     val handles = withContext(Dispatchers.IO + PtpPriority.DOWNLOAD) { c.camera.getTransferList() }
                     if (handles != last) {
+                        var unresolved = false
                         if (handles.isNotEmpty()) {
                             val browser = CardBrowser(c.session)
                             for (h in handles) {
-                                if (h in resolved) continue
-                                resolved[h] = try {
-                                    withContext(Dispatchers.IO + PtpPriority.DOWNLOAD) { browser.item(h) }
+                                if (h in resolved || h in notPhotos) continue
+                                try {
+                                    val item = withContext(Dispatchers.IO + PtpPriority.DOWNLOAD) { browser.item(h) }
+                                    if (item != null) resolved[h] = item else notPhotos += h
                                 } catch (e: PtpResponseException) {
-                                    null
+                                    // Busy or refused for now: not cached, and the next poll looks again.
+                                    unresolved = true
                                 }
                             }
                             queue.enqueueFromCamera(c, handles.mapNotNull { resolved[it] })
                         }
-                        last = handles
+                        if (!unresolved) last = handles
                     }
                 } catch (e: CancellationException) {
                     throw e

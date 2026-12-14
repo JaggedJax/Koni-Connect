@@ -103,7 +103,11 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         // Switching auto-download on after connecting queues what is already new on the card.
         viewModelScope.launch {
             queue.prefs.autoDownloadFlow.drop(1).collect { on ->
-                if (on && manager.client != null && !_state.value.loading) queue.enqueue(newItems(auto = true))
+                val c = manager.client
+                if (on && c != null && !_state.value.loading) {
+                    queue.enqueue(newItems(auto = true))
+                    nikon.backgroundSync.markCaughtUp(c)
+                }
             }
         }
         // Reload once a delete-after-download run finishes so removed files leave the grid.
@@ -195,7 +199,10 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 try {
                     fetchCameraSelected(c)
                     withContext(PtpPriority.LISTING) { list(c, serial, cached) }
-                    if (queue.prefs.autoDownload) queue.enqueue(newItems(auto = true))
+                    if (queue.prefs.autoDownload) {
+                        queue.enqueue(newItems(auto = true))
+                        nikon.backgroundSync.markCaughtUp(c)
+                    }
                     if (eventsDuringLoad) { eventsDuringLoad = false; load() }
                 } catch (e: CancellationException) {
                     throw e

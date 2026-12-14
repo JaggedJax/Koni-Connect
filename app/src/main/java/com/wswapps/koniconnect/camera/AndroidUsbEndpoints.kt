@@ -6,7 +6,6 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
-import android.os.Looper
 import com.wswapps.koniconnect.ptp.PtpUsb
 import com.wswapps.koniconnect.ptp.UsbEndpoints
 import com.wswapps.koniconnect.settings.AppLog
@@ -24,21 +23,22 @@ class AndroidUsbEndpoints private constructor(
 ) : UsbEndpoints {
     private val closed = AtomicBoolean(false)
     private val inFlight = AtomicInteger()
+    private val released = AtomicBoolean(false)
 
     override val maxPacketSize: Int = bulkIn.maxPacketSize
 
-    /** Counts transfers in progress so [close] never frees the connection under one. */
+    /** Counts transfers in progress; the connection is only released once the last one has returned. */
     private inline fun <T> transfer(block: () -> T): T {
         inFlight.incrementAndGet()
         try {
             if (closed.get()) throw IOException("USB closed")
             return block()
         } finally {
-            inFlight.decrementAndGet()
+            if (inFlight.decrementAndGet() == 0 && closed.get()) release()
         }
     }
 
-    override fun bulkWrite(data: ByteArray, timeoutMs: Int) {
+    override fun bulkWrite(data: ByteArray, timeoutMs: Int, startOfTransaction: Boolean) {
         var off = 0
         while (off < data.size) {
             val chunk = data.copyOfRange(off, minOf(data.size, off + MAX_WRITE))
@@ -47,8 +47,8 @@ class AndroidUsbEndpoints private constructor(
             var ms = (System.nanoTime() - started) / 1_000_000
             if (n < 0 && !closed.get()) {
                 AppLog.add("USB: bulk write failed after $ms ms ($off/${data.size} bytes sent)")
-                // A fast failure before anything was sent is a stalled or out-of-step endpoint: reset it and try once more.
-                if (off == 0 && ms < timeoutMs / 2) {
+                // A fast failure before anything of the transaction was sent is a stalled or out-of-step endpoint: reset it and try once more.
+                if (startOfTransaction && off == 0 && ms < timeoutMs / 2) {
                     unstall(bulkOut, resetInterface = true)
                     val again = System.nanoTime()
                     n = transfer { conn.bulkTransfer(bulkOut, chunk, chunk.size, timeoutMs) }
@@ -96,16 +96,14 @@ class AndroidUsbEndpoints private constructor(
         return n
     }
 
+    /** Marks the endpoints closed. A transfer blocked in the camera is not interrupted; the last one to return releases. */
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        // A blocked interrupt read returns within its poll time; give it that long before the connection goes.
-        // Never wait on the main thread.
-        if (Looper.myLooper() != Looper.getMainLooper()) {
-            val deadline = System.nanoTime() + IDLE_WAIT_MS * 1_000_000
-            while (inFlight.get() > 0 && System.nanoTime() < deadline) {
-                try { Thread.sleep(10) } catch (_: InterruptedException) { break }
-            }
-        }
+        if (inFlight.get() == 0) release()
+    }
+
+    private fun release() {
+        if (!released.compareAndSet(false, true)) return
         runCatching { conn.releaseInterface(iface) }
         runCatching { conn.close() }
     }
@@ -123,7 +121,6 @@ class AndroidUsbEndpoints private constructor(
         private const val RESET_WAIT_MS = 2_000L
         private const val DRAIN_TIMEOUT_MS = 100
         private const val MAX_DRAIN_READS = 64
-        private const val IDLE_WAIT_MS = 1_200L
 
         fun isCamera(d: UsbDevice) =
             (0 until d.interfaceCount).any { d.getInterface(it).interfaceClass == PtpUsb.CLASS_STILL_IMAGE }

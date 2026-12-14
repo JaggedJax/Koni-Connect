@@ -21,8 +21,12 @@ interface UsbEndpoints : java.io.Closeable {
     /** Max packet size of the bulk-IN endpoint. */
     val maxPacketSize: Int
 
-    /** Writes all of [data] to bulk-OUT; throws [IOException] on failure. */
-    fun bulkWrite(data: ByteArray, timeoutMs: Int)
+    /**
+     * Writes all of [data] to bulk-OUT; throws [IOException] on failure. [startOfTransaction] is true for the
+     * command container only: nothing of the transaction is on the wire yet, so a stalled endpoint may be reset
+     * and the write tried again. Data containers fail instead, as a reset would desync a running transaction.
+     */
+    fun bulkWrite(data: ByteArray, timeoutMs: Int, startOfTransaction: Boolean = true)
 
     /** Reads up to [buf].size bytes from bulk-IN; returns the count, or throws [IOException] on error/timeout. */
     fun bulkRead(buf: ByteArray, timeoutMs: Int): Int
@@ -148,11 +152,11 @@ class PtpUsbTransport(
         val buf = PtpUsb.encode(PtpUsb.Type.DATA, code, tid, payload.copyOfRange(0, first - PtpUsb.HEADER_SIZE))
         // Header carries the full length even when the payload spans several bulk writes.
         PtpWriter(4).u32(total).toByteArray().copyInto(buf)
-        io.bulkWrite(buf, TIMEOUT_MS)
+        io.bulkWrite(buf, TIMEOUT_MS, startOfTransaction = false)
         var off = first - PtpUsb.HEADER_SIZE
         while (off < payload.size) {
             val n = minOf(CHUNK.toInt(), payload.size - off)
-            io.bulkWrite(payload.copyOfRange(off, off + n), TIMEOUT_MS)
+            io.bulkWrite(payload.copyOfRange(off, off + n), TIMEOUT_MS, startOfTransaction = false)
             off += n
         }
     }

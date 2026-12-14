@@ -35,7 +35,18 @@ class SyncStatusTest {
     }
 
     @Test fun waitingFilesWithNoTransferArePaused() {
-        assertEquals(SyncStatus.Paused(4), syncStatus(connected, DownloadState(paused = true, queued = 4), syncOn = false))
+        assertEquals(SyncStatus.Paused(4), syncStatus(connected, DownloadState(paused = true, queued = 4), syncOn = true))
+    }
+
+    @Test fun problemsAreNotCalledSyncProblemsWhenSyncIsOff() {
+        assertEquals(SyncStatus.Connected, syncStatus(connected, DownloadState(failedFiles = 2), syncOn = false))
+        assertEquals(SyncStatus.Connected, syncStatus(connected, DownloadState(paused = true, queued = 4), syncOn = false))
+        assertEquals(SyncStatus.Connected, syncStatus(connected, DownloadState(error = R.string.err_storage_full, queued = 3), syncOn = false))
+    }
+
+    @Test fun beforeTheSessionIsUpThereIsNoCameraName() {
+        assertEquals(SyncStatus.Connecting, syncStatus(ConnectionState.Connecting, DownloadState(), syncOn = true))
+        assertEquals(SyncStatus.Connecting, syncStatus(ConnectionState.JoiningWifi, DownloadState(), syncOn = false))
     }
 
     @Test fun idleWithSyncOnReportsTotals() {
