@@ -15,10 +15,12 @@ import com.wswapps.koniconnect.settings.AppLog
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -63,33 +65,45 @@ class BackgroundSync(
                 .distinctUntilChanged()
                 .collectLatest { c ->
                     if (c == null) return@collectLatest
-                    // With the app on screen the gallery's view model appears within moments and takes over.
-                    delay(HANDOVER_MS)
-                    follow(c)
+                    // Events carry no replay, so listen from the start: a photo taken during the handover, or
+                    // while the card is listed, would otherwise wait for the next connection.
+                    val added = Channel<PtpEvent>(Channel.UNLIMITED)
+                    coroutineScope {
+                        launch(start = CoroutineStart.UNDISPATCHED) {
+                            c.events.collect { if (it.code == EventCode.OBJECT_ADDED && queue.prefs.autoSyncOn) added.trySend(it) }
+                        }
+                        // With the app on screen the gallery's view model appears within moments and takes over.
+                        delay(HANDOVER_MS)
+                        follow(c, added)
+                    }
                 }
         }
     }
 
-    private suspend fun follow(c: PtpIpClient) {
-        try {
-            queue.attach(c.deviceInfo.serialNumber)
-            coroutineScope {
-                // Camera-marked pictures follow their own setting, as in the gallery.
-                launch { pollCameraSelected(c) }
-                // New pictures and the catch-up listing only while auto-download is on, including when it is
-                // switched on after connecting.
-                queue.prefs.autoDownloadFlow.collectLatest { on ->
-                    if (!on) return@collectLatest
-                    coroutineScope {
-                        launch { c.events.collect { onEvent(c, it) } }
-                        catchUp(c)
+    /** Runs until the session changes; a failure (database, I/O) is logged and sync starts over for the same camera. */
+    private suspend fun follow(c: PtpIpClient, added: Channel<PtpEvent>) {
+        while (manager.client === c) {
+            try {
+                queue.attach(c.deviceInfo.serialNumber)
+                coroutineScope {
+                    // Camera-marked pictures follow their own setting, as in the gallery.
+                    launch { pollCameraSelected(c) }
+                    // New pictures and the catch-up listing only while auto-download is on, including when it is
+                    // switched on after connecting.
+                    queue.prefs.autoDownloadFlow.collectLatest { on ->
+                        if (!on) return@collectLatest
+                        coroutineScope {
+                            launch { for (ev in added) onEvent(c, ev) }
+                            catchUp(c)
+                        }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.add("Background sync failed, restarting shortly: $e")
+                delay(FOLLOW_RETRY_MS)
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AppLog.add("Background sync stopped: $e")
         }
     }
 
@@ -152,7 +166,7 @@ class BackgroundSync(
         try {
             val item = withContext(PtpPriority.INTERACTIVE) { CardBrowser(c.session).item(handle) } ?: return
             queue.offerListing(c, listOf(item), false)
-            if (queue.prefs.autoDownload && queue.prefs.acceptsAuto(item) && item.key !in queue.downloaded.value) queue.enqueue(listOf(item))
+            if (queue.prefs.autoSyncOn && queue.prefs.acceptsAuto(item) && item.key !in queue.downloaded.value) queue.enqueue(listOf(item))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -201,5 +215,6 @@ class BackgroundSync(
         const val SELECTED_POLL_MS = 15_000L
         const val HANDOVER_MS = 1_500L
         const val CATCH_UP_RETRY_MS = 30_000L
+        const val FOLLOW_RETRY_MS = 5_000L
     }
 }

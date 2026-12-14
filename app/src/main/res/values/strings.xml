@@ -42,7 +42,8 @@
     <string name="service_connected">Connected to %1$s</string>
     <string name="service_reconnecting">Reconnecting to %1$s…</string>
     <string name="service_idle_text">Tap to open</string>
-    <string name="service_downloading">Syncing %1$d of %2$d</string>
+    <string name="service_downloading">Downloading %1$d of %2$d</string>
+    <string name="service_syncing">Syncing %1$d of %2$d</string>
     <string name="service_sync_file">%1$s · %2$s of %3$s</string>
     <string name="service_sync_preparing">Checking the camera…</string>
     <string name="service_sync_on">Sync on · %1$s</string>

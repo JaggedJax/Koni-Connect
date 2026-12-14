@@ -79,12 +79,16 @@ class CameraNetwork(context: Context) {
     private fun callback(l: Listener): ConnectivityManager.NetworkCallback =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) ForwardWithLocation(l) else Forward(l)
 
-    private fun recordInfo(caps: NetworkCapabilities) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
-        val info = caps.transportInfo as? WifiInfo ?: return
+    private fun infoOf(caps: NetworkCapabilities): JoinedWifi? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val info = caps.transportInfo as? WifiInfo ?: return null
         val ssid = info.ssid?.trim('"')?.takeIf { it.isNotBlank() && it != "<unknown ssid>" }
         val bssid = info.bssid?.takeIf { it != "02:00:00:00:00:00" }
-        if (ssid != null || bssid != null) joined = JoinedWifi(ssid, bssid)
+        return if (ssid != null || bssid != null) JoinedWifi(ssid, bssid) else null
+    }
+
+    private fun recordInfo(caps: NetworkCapabilities) {
+        infoOf(caps)?.let { joined = it }
     }
 
     /**
@@ -210,9 +214,10 @@ class CameraNetwork(context: Context) {
                     cb = callback(object : Listener {
                         override fun onCapabilities(network: Network, caps: NetworkCapabilities) {
                             if (network != net) return
-                            recordInfo(caps)
-                            val j = joined
-                            if (j?.ssid != null && cont.isActive) cont.resume(j)
+                            // This callback's own details: [joined] may still hold another network's.
+                            val j = infoOf(caps) ?: return
+                            joined = j
+                            if (j.ssid != null && cont.isActive) cont.resume(j)
                         }
                     }).also { cm.registerNetworkCallback(request, it) }
                 }

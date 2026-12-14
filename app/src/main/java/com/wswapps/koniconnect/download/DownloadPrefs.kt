@@ -32,17 +32,40 @@ class DownloadPrefs(context: Context) {
         get() = sanitizeFolder(prefs.getString(KEY_FOLDER, null))
         set(v) = prefs.edit().putString(KEY_FOLDER, sanitizeFolder(v)).apply()
 
-    /** Queues new files of the chosen type on connect and whenever the camera reports one. Off by default. */
+    /** The saved auto-download switch. Off by default. Sync follows [autoSyncOn], which can lag behind it. */
     var autoDownload: Boolean
         get() = prefs.getBoolean(KEY_AUTO, false)
-        set(v) {
+        set(v) = synchronized(this) {
             prefs.edit().putBoolean(KEY_AUTO, v).apply()
-            _autoDownloadFlow.value = v
+            if (!v) heldOn = false
+            refreshAuto()
         }
+
+    private var holding = false
+    private var heldOn = false
+
+    /**
+     * While held (Settings on screen) a switch turned on waits, so the folder, date and delete settings are final
+     * before anything is queued. Turning it off applies at once.
+     */
+    @Synchronized
+    fun holdAutoStart(hold: Boolean) {
+        if (hold && !holding) heldOn = _autoDownloadFlow.value
+        holding = hold
+        refreshAuto()
+    }
+
+    @Synchronized
+    private fun refreshAuto() {
+        _autoDownloadFlow.value = autoDownload && (!holding || heldOn)
+    }
 
     private val _autoDownloadFlow = MutableStateFlow(prefs.getBoolean(KEY_AUTO, false))
 
-    /** [autoDownload] as a flow, so a switch turned on after connecting can start a catch-up. */
+    /** Queues new files of the chosen type on connect and whenever the camera reports one. */
+    val autoSyncOn: Boolean get() = _autoDownloadFlow.value
+
+    /** [autoSyncOn] as a flow, so a switch turned on after connecting can start a catch-up. */
     val autoDownloadFlow: StateFlow<Boolean> = _autoDownloadFlow.asStateFlow()
 
     /** Downloads the pictures marked on the camera with "Select to send to smart device". On by default. */

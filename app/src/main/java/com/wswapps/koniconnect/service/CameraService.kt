@@ -54,7 +54,7 @@ class CameraService : Service() {
         val state = app.connectionManager.state.value
         (state as? ConnectionState.Connected)?.let { model = it.model }
         ServiceCompat.startForeground(
-            this, NOTIFICATION_ID, build(syncStatus(state, app.downloadQueue.state.value, app.downloadQueue.prefs.autoDownload), app.downloadQueue.state.value),
+            this, NOTIFICATION_ID, build(syncStatus(state, app.downloadQueue.state.value, app.downloadQueue.prefs.autoSyncOn), app.downloadQueue.state.value),
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0,
         )
         if (watcher == null) watcher = scope.launch { watch() }
@@ -111,7 +111,7 @@ class CameraService : Service() {
         if (graceJob != null || minutes <= 0) return
         graceJob = scope.launch {
             delay(minutes * 60_000L)
-            if (app.downloadQueue.prefs.autoDownload) { // sync was switched on meanwhile
+            if (app.downloadQueue.prefs.autoSyncOn) { // sync was switched on meanwhile
                 graceJob = null
                 return@launch
             }
@@ -196,7 +196,7 @@ class CameraService : Service() {
             }
             is SyncStatus.Transferring -> {
                 b.setSmallIcon(android.R.drawable.stat_sys_download)
-                    .setContentTitle(getString(R.string.service_downloading, status.index, status.total))
+                    .setContentTitle(getString(if (status.syncOn) R.string.service_syncing else R.string.service_downloading, status.index, status.total))
                     .setContentText(
                         if (status.file == null) getString(R.string.service_sync_preparing)
                         else if (d.total > 0) getString(R.string.service_sync_file, status.file, Formatter.formatShortFileSize(this, d.done), Formatter.formatShortFileSize(this, d.total))

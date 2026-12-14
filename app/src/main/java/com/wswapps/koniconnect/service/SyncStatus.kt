@@ -12,7 +12,7 @@ sealed interface SyncStatus {
     data class Reconnecting(val model: String, val syncOn: Boolean) : SyncStatus
 
     /** [file] is null while the queue is waiting for the card listing. */
-    data class Transferring(val index: Int, val total: Int, val file: String?, val percent: Int) : SyncStatus
+    data class Transferring(val index: Int, val total: Int, val file: String?, val percent: Int, val syncOn: Boolean) : SyncStatus
 
     data class StorageFull(val waiting: Int) : SyncStatus
     data class Failed(val files: Int) : SyncStatus
@@ -31,7 +31,7 @@ fun syncStatus(c: ConnectionState, d: DownloadState, syncOn: Boolean): SyncStatu
     c is ConnectionState.Reconnecting -> SyncStatus.Reconnecting(c.model, syncOn)
     c !is ConnectionState.Connected -> SyncStatus.Connecting
     d.active -> SyncStatus.Transferring(
-        d.completed + 1, d.completed + d.queued + 1, d.current, if (d.total > 0) (d.done * 100 / d.total).toInt() else -1,
+        d.completed + 1, d.completed + d.queued + 1, d.current, if (d.total > 0) (d.done * 100 / d.total).toInt() else -1, syncOn,
     )
     // Problems are worded as sync problems, so with sync off (a manual download) the notification stays plain.
     !syncOn -> SyncStatus.Connected

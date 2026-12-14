@@ -56,7 +56,7 @@ class KoniConnectApplication : Application() {
         keepAwake = KeepAwake(this)
         downloadQueue = DownloadQueue(this, connectionManager, catalog, DownloadPrefs(this), keepAwake)
         backgroundSync = BackgroundSync(connectionManager, downloadQueue, keepAwake)
-        connectionManager.keepSessionAlive = { downloadQueue.prefs.autoDownload }
+        connectionManager.keepSessionAlive = { downloadQueue.prefs.autoSyncOn }
 
         var started = 0
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {

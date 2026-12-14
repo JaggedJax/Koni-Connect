@@ -47,6 +47,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.wswapps.koniconnect.R
 import com.wswapps.koniconnect.download.DownloadPrefs
 import com.wswapps.koniconnect.download.FileMode
@@ -75,8 +78,19 @@ fun SettingsScreen(app: AppPrefs, downloads: DownloadPrefs, onBack: () -> Unit) 
     var grace by remember { mutableStateOf(app.backgroundGraceMinutes) }
     var copied by remember { mutableStateOf(false) }
     var readAccess by remember { mutableStateOf(MediaSaver.hasReadAccess(context)) }
-    // Applied on leaving so sync starts only once the folder, delete and date settings are final.
-    DisposableEffect(Unit) { onDispose { downloads.autoDownload = autoDownload } }
+    // Saved at once, but a sync switched on here starts only when Settings is closed or the app is left.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_START) downloads.holdAutoStart(true)
+            if (e == Lifecycle.Event.ON_STOP) downloads.holdAutoStart(false)
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            downloads.holdAutoStart(false)
+        }
+    }
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     // Sync runs with the phone put away, so its notification is the only sign of progress.
     fun askNotifications() {
@@ -127,7 +141,7 @@ fun SettingsScreen(app: AppPrefs, downloads: DownloadPrefs, onBack: () -> Unit) 
             SwitchRow(R.string.camera_selected, cameraSelected) { cameraSelected = it; downloads.cameraSelected = it }
             Text(stringResource(R.string.camera_selected_hint), style = MaterialTheme.typography.bodySmall)
             SwitchRow(R.string.auto_download, autoDownload) {
-                autoDownload = it
+                autoDownload = it; downloads.autoDownload = it
                 if (it) { if (!readAccess) readPermission.launch(MediaSaver.readPermissions()) else askNotifications() }
             }
             Text(stringResource(R.string.auto_download_hint), style = MaterialTheme.typography.bodySmall)
