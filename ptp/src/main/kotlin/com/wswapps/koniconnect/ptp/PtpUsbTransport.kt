@@ -65,10 +65,14 @@ class PtpUsbTransport(
         scope.launch {
             val buf = ByteArray(maxOf(io.maxPacketSize, 64))
             var errors = 0
+            var logged = 0
             while (!closed) {
                 try {
                     val n = io.interruptRead(buf, EVENT_POLL_MS)
                     errors = 0
+                    if (n > 0 && logged++ < MAX_LOGGED_EVENTS) {
+                        PtpSession.logger?.invoke("USB event packet ($n bytes): " + buf.take(minOf(n, 24)).joinToString(" ") { "%02X".format(it) })
+                    }
                     if (n < PtpUsb.HEADER_SIZE) continue
                     val c = parseContainer(buf.copyOf(n))
                     if (c.type == PtpUsb.Type.EVENT) _events.tryEmit(PtpEvent(c.code, PtpUsb.params(c.payload)))
@@ -232,6 +236,7 @@ class PtpUsbTransport(
         private const val MAX_EMPTY_READS = 8
         private const val EVENT_POLL_MS = 1_000
         private const val MAX_EVENT_ERRORS = 5
+        private const val MAX_LOGGED_EVENTS = 5
         private const val EVENT_ERROR_BACKOFF_MS = 250L
         const val HANDSHAKE_TIMEOUT_MS = 5_000
         private val HANDSHAKE_OPS = setOf(OpCode.OPEN_SESSION, OpCode.CLOSE_SESSION, OpCode.GET_DEVICE_INFO)

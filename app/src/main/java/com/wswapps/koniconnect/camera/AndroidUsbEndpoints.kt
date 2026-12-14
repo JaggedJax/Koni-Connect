@@ -6,10 +6,13 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
+import android.hardware.usb.UsbRequest
 import com.wswapps.koniconnect.ptp.PtpUsb
 import com.wswapps.koniconnect.ptp.UsbEndpoints
 import com.wswapps.koniconnect.settings.AppLog
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -24,6 +27,7 @@ class AndroidUsbEndpoints private constructor(
     private val closed = AtomicBoolean(false)
     private val inFlight = AtomicInteger()
     private val released = AtomicBoolean(false)
+    private val probed = AtomicBoolean(false)
 
     override val maxPacketSize: Int = bulkIn.maxPacketSize
 
@@ -55,10 +59,74 @@ class AndroidUsbEndpoints private constructor(
                     ms = (System.nanoTime() - again) / 1_000_000
                     AppLog.add("USB: write retry ${if (n < 0) "failed" else "worked"} after $ms ms")
                 }
+                if (n < 0 && startOfTransaction && off == 0 && !closed.get() && probed.compareAndSet(false, true)) {
+                    n = try { transfer { probeAndRetry(chunk) } } catch (e: IOException) { -1 }
+                }
             }
             if (n < 0) throw IOException("USB write failed ($off/${data.size} bytes sent, $ms ms)")
             off += n
         }
+    }
+
+    /**
+     * Diagnoses a camera that won't take the first command: what it reports, whether it is trying to send
+     * something, and whether an async write gets through where bulkTransfer didn't. Returns bytes sent or -1.
+     */
+    private fun probeAndRetry(chunk: ByteArray): Int {
+        AppLog.add("USB probe: class status ${rawStatus(conn, iface)}")
+        AppLog.add("USB probe: endpoint status out=${endpointStatus(bulkOut)} in=${endpointStatus(bulkIn)}, device=${deviceGetStatus()}")
+        val buf = ByteArray(16 * 1024)
+        var pending = 0
+        var first: String? = null
+        repeat(MAX_DRAIN_READS) {
+            val n = conn.bulkTransfer(bulkIn, buf, buf.size, PROBE_READ_MS)
+            if (n < 0) return@repeat
+            if (first == null) first = hex(buf, n)
+            pending += n
+        }
+        AppLog.add(if (pending > 0) "USB probe: camera had $pending bytes waiting on bulk-in, first: $first" else "USB probe: nothing waiting on bulk-in")
+        if (pending > 0) {
+            val n = conn.bulkTransfer(bulkOut, chunk, chunk.size, PROBE_WRITE_MS)
+            AppLog.add("USB probe: write after reading the waiting data -> $n")
+            if (n >= 0) return n
+        }
+        val n = asyncWrite(chunk)
+        AppLog.add("USB probe: async write -> $n")
+        return if (n == chunk.size) n else -1
+    }
+
+    /** One bulk-OUT write through UsbRequest; -1 on timeout, below -1 if it couldn't be queued. */
+    private fun asyncWrite(chunk: ByteArray): Int {
+        val req = UsbRequest()
+        if (!req.initialize(conn, bulkOut)) return -2
+        try {
+            val bb = ByteBuffer.allocateDirect(chunk.size).put(chunk)
+            bb.flip()
+            if (!req.queue(bb)) return -3
+            return try {
+                val done = conn.requestWait(PROBE_WRITE_MS.toLong())
+                if (done === req) bb.position() else -4
+            } catch (e: TimeoutException) {
+                req.cancel()
+                runCatching { conn.requestWait(500) }
+                -1
+            }
+        } finally {
+            req.close()
+        }
+    }
+
+    /** Standard GET_STATUS on [ep]: "halted" or "ok", or the failed return code. */
+    private fun endpointStatus(ep: UsbEndpoint): String {
+        val b = ByteArray(2)
+        val r = conn.controlTransfer(REQ_ENDPOINT_IN, GET_STATUS, 0, ep.address, b, 2, CONTROL_TIMEOUT_MS)
+        return if (r < 2) "?($r)" else if (b[0].toInt() and 1 != 0) "halted" else "ok"
+    }
+
+    private fun deviceGetStatus(): String {
+        val b = ByteArray(2)
+        val r = conn.controlTransfer(REQ_DEVICE_IN, GET_STATUS, 0, 0, b, 2, CONTROL_TIMEOUT_MS)
+        return if (r < 2) "?($r)" else "0x%02X".format(b[0].toInt() and 0xFF)
     }
 
     override fun clearInterruptHalt() {
@@ -135,6 +203,11 @@ class AndroidUsbEndpoints private constructor(
         private const val REQ_CLASS_OUT = 0x21
         private const val REQ_CLASS_IN = 0xA1
         private const val REQ_ENDPOINT_OUT = 0x02
+        private const val REQ_ENDPOINT_IN = 0x82
+        private const val REQ_DEVICE_IN = 0x80
+        private const val GET_STATUS = 0x00
+        private const val PROBE_READ_MS = 300
+        private const val PROBE_WRITE_MS = 3_000
         private const val PTP_DEVICE_RESET = 0x66
         private const val PTP_GET_DEVICE_STATUS = 0x67
         private const val CLEAR_FEATURE = 0x01
@@ -174,6 +247,7 @@ class AndroidUsbEndpoints private constructor(
                 }
                 Thread.sleep(250)
             }
+            AppLog.add("USB: ${describe(conn, device, iface)}")
             AppLog.add("USB: interface ${iface.id}, in=0x%02X out=0x%02X intr=%s maxPacket=%d, reset=%s".format(bulkIn.address, bulkOut.address, intr?.address?.let { "0x%02X".format(it) }, bulkIn.maxPacketSize, reset))
             try {
                 recover(manager, device, conn, iface, listOfNotNull(bulkIn, bulkOut, intr), bulkIn, reset)
@@ -187,6 +261,28 @@ class AndroidUsbEndpoints private constructor(
         }
 
         private const val STATUS_OK = 0x2001
+
+        private fun hex(b: ByteArray, n: Int) =
+            b.take(minOf(n, 32)).joinToString(" ") { "%02X".format(it) } + if (n > 32) " …" else ""
+
+        /** The whole GetDeviceStatus answer: length, code and any stalled endpoints it lists. */
+        private fun rawStatus(conn: UsbDeviceConnection, iface: UsbInterface): String {
+            val b = ByteArray(32)
+            val n = conn.controlTransfer(REQ_CLASS_IN, PTP_GET_DEVICE_STATUS, 0, iface.id, b, b.size, CONTROL_TIMEOUT_MS)
+            return if (n < 0) "no answer ($n)" else hex(b, n)
+        }
+
+        /** USB version, firmware, power and endpoint details from the descriptors. */
+        private fun describe(conn: UsbDeviceConnection, device: UsbDevice, iface: UsbInterface): String {
+            val d = conn.rawDescriptors ?: return "no descriptors"
+            fun u16(i: Int) = if (i + 1 < d.size) (d[i].toInt() and 0xFF) or ((d[i + 1].toInt() and 0xFF) shl 8) else -1
+            val usb = "%X.%02X".format(u16(2) shr 8, u16(2) and 0xFF)
+            val cfg = if (d.size > 26) ", config attrs=0x%02X maxPower=%d mA".format(d[25].toInt() and 0xFF, (d[26].toInt() and 0xFF) * 2) else ""
+            val eps = (0 until iface.endpointCount).map { iface.getEndpoint(it) }
+                .joinToString(" ") { "0x%02X/type%d/%dB/%dms".format(it.address, it.type, it.maxPacketSize, it.interval) }
+            return "USB %s, ep0 %dB, bcdDevice=%04X, %d config(s)%s, alt settings=%d, endpoints %s"
+                .format(usb, d.getOrElse(7) { 0 }.toInt() and 0xFF, u16(12), device.configurationCount, cfg, iface.alternateSetting, eps)
+        }
 
         private fun statusText(status: Int) = if (status < 0) "n/a (control pipe silent)" else "0x%04X".format(status)
 
