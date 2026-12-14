@@ -102,6 +102,7 @@ class CameraNetwork(context: Context) {
     private var lastRssiAt = 0L
 
     private fun noteSignal(caps: NetworkCapabilities) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         val info = caps.transportInfo as? WifiInfo ?: return
         info.rssi.takeIf { it > -127 }?.let { lastRssi = it; lastRssiAt = System.currentTimeMillis() }
     }
