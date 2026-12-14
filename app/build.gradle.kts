@@ -22,6 +22,14 @@ android {
     }
 
     signingConfigs {
+        // A fixed, non-secret key for debug builds (the usual Android debug credentials), so every build, local
+        // or CI, is signed alike and installs over the last one. Release signing below never uses it.
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
         if (keystorePath != null) {
             create("release") {
                 fun requiredEnv(name: String): String =
