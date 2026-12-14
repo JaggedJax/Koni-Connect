@@ -375,7 +375,7 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
     private suspend fun openUsbWithRetry(usb: UsbManager, first: UsbDevice): PtpIpClient {
         var device = first
         var last: Exception? = null
-        for ((i, reset) in USB_ATTEMPT_RESETS.withIndex()) {
+        for ((i, prep) in USB_ATTEMPTS.withIndex()) {
             if (i > 0) delay(USB_RETRY_DELAY_MS * i)
             usbDetached = false
             device = awaitUsbCamera(usb, device, if (i > 0) USB_REAPPEAR_MS else 0L) ?: throw UsbUnpluggedException(last)
@@ -385,14 +385,14 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
                 val granted = withTimeoutOrNull(USB_PERMISSION_TIMEOUT_MS) { usb.awaitPermission(context, device) }
                 if (granted != true) throw SecurityException(if (granted == null) "USB permission request timed out" else "USB permission denied")
                 if (i == 0) delay(USB_SETTLE_MS)
-                return openUsb(usb, device, reset)
+                return openUsb(usb, device, prep)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SecurityException) {
                 throw e
             } catch (e: Exception) {
                 last = e
-                AppLog.add("USB attempt ${i + 1}/${USB_ATTEMPT_RESETS.size} failed (reset=$reset): $e")
+                AppLog.add("USB attempt ${i + 1}/${USB_ATTEMPTS.size} failed (prep=$prep): $e")
                 currentCoroutineContext().ensureActive()
             }
         }
@@ -412,15 +412,14 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         }
     }
 
-    private suspend fun openUsb(usb: UsbManager, device: UsbDevice, reset: Boolean): PtpIpClient {
+    private suspend fun openUsb(usb: UsbManager, device: UsbDevice, prep: UsbPrep): PtpIpClient {
         var endpoints: AndroidUsbEndpoints? = null
         val transport = try {
-            PtpUsbTransport(withContext(Dispatchers.IO + NonCancellable) { AndroidUsbEndpoints.open(usb, device, reset).also { endpoints = it } })
+            PtpUsbTransport(withContext(Dispatchers.IO + NonCancellable) { AndroidUsbEndpoints.open(usb, device, prep).also { endpoints = it } })
         } catch (e: CancellationException) {
             endpoints?.close()
             throw e
         }
-        transport.startEventLoop()
         // Handshake reads are bounded, but a cancelled attempt should also let go of the camera promptly.
         val parent = currentCoroutineContext().job
         val watchdog = scope.launch(Dispatchers.IO) {
@@ -432,7 +431,8 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
             transport.close()
         }
         try {
-            return PtpIpClient.open(transport)
+            // Events only once the session is open: nothing else touches the camera during the handshake.
+            return PtpIpClient.open(transport).also { transport.startEventLoop() }
         } finally {
             watchdog.cancel()
         }
@@ -498,8 +498,8 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         const val NETWORK_BACKOFF_LONG_MS = 120_000L
         const val MAX_PROMPTING_ATTEMPTS = 1
 
-        /** Per USB attempt: whether to send a PTP Device Reset first. */
-        val USB_ATTEMPT_RESETS = listOf(false, true, false)
+        /** Per USB attempt: a plain open first, then with stalls cleared after a PTP Device Reset, then cleared only. */
+        val USB_ATTEMPTS = listOf(UsbPrep.NONE, UsbPrep.RESET, UsbPrep.CLEAR)
         const val USB_SETTLE_MS = 300L
         const val USB_RETRY_DELAY_MS = 1_000L
         const val USB_REAPPEAR_MS = 5_000L

@@ -16,6 +16,12 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
+/**
+ * How much to do before the first command. [NONE] is a plain claim, as libgphoto2 does; [CLEAR] clears stalls and
+ * stale data on every endpoint; [RESET] sends the PTP Device Reset first.
+ */
+enum class UsbPrep { NONE, CLEAR, RESET }
+
 /** [UsbEndpoints] over a claimed still-image interface. Create with [open]. */
 class AndroidUsbEndpoints private constructor(
     private val conn: UsbDeviceConnection,
@@ -59,7 +65,7 @@ class AndroidUsbEndpoints private constructor(
                     ms = (System.nanoTime() - again) / 1_000_000
                     AppLog.add("USB: write retry ${if (n < 0) "failed" else "worked"} after $ms ms")
                 }
-                if (n < 0 && startOfTransaction && off == 0 && !closed.get() && probed.compareAndSet(false, true)) {
+                if (n < 0 && startOfTransaction && off == 0 && !closed.get() && probed.compareAndSet(false, true) && probeDue()) {
                     n = try { transfer { probeAndRetry(chunk) } } catch (e: IOException) { -1 }
                 }
             }
@@ -78,9 +84,9 @@ class AndroidUsbEndpoints private constructor(
         val buf = ByteArray(16 * 1024)
         var pending = 0
         var first: String? = null
-        repeat(MAX_DRAIN_READS) {
+        for (i in 0 until MAX_DRAIN_READS) {
             val n = conn.bulkTransfer(bulkIn, buf, buf.size, PROBE_READ_MS)
-            if (n < 0) return@repeat
+            if (n < 0) break
             if (first == null) first = hex(buf, n)
             pending += n
         }
@@ -224,7 +230,7 @@ class AndroidUsbEndpoints private constructor(
         private class DeviceGoneException : IOException("USB device disappeared after reset")
 
         /** Opens [device] (permission must already be granted) and claims its PTP interface. */
-        fun open(manager: UsbManager, device: UsbDevice, reset: Boolean = false): AndroidUsbEndpoints {
+        fun open(manager: UsbManager, device: UsbDevice, prep: UsbPrep): AndroidUsbEndpoints {
             val iface = (0 until device.interfaceCount).map { device.getInterface(it) }
                 .firstOrNull { it.interfaceClass == PtpUsb.CLASS_STILL_IMAGE }
                 ?: throw IOException("No PTP interface on USB device")
@@ -238,9 +244,12 @@ class AndroidUsbEndpoints private constructor(
                     .format(device.manufacturerName ?: "?", device.productName ?: "?", device.vendorId, device.productId, device.interfaceCount, iface.id, iface.endpointCount),
             )
             val conn = manager.openDevice(device) ?: throw IOException("Could not open USB device")
+            // A plain claim fails if another app or system service holds the camera; say so, then take it.
+            val plain = conn.claimInterface(iface, false)
+            if (!plain) AppLog.add("USB: interface is held by another app or service; taking it over")
             // The previous session may still be letting go of the interface.
             val claimDeadline = System.nanoTime() + CLAIM_WAIT_MS * 1_000_000
-            while (!conn.claimInterface(iface, true)) {
+            while (!plain && !conn.claimInterface(iface, true)) {
                 if (System.nanoTime() >= claimDeadline) {
                     conn.close()
                     throw IOException("Could not claim USB interface")
@@ -248,9 +257,13 @@ class AndroidUsbEndpoints private constructor(
                 Thread.sleep(250)
             }
             AppLog.add("USB: ${describe(conn, device, iface)}")
-            AppLog.add("USB: interface ${iface.id}, in=0x%02X out=0x%02X intr=%s maxPacket=%d, reset=%s".format(bulkIn.address, bulkOut.address, intr?.address?.let { "0x%02X".format(it) }, bulkIn.maxPacketSize, reset))
+            AppLog.add("USB: interface ${iface.id}, in=0x%02X out=0x%02X intr=%s maxPacket=%d, prep=%s".format(bulkIn.address, bulkOut.address, intr?.address?.let { "0x%02X".format(it) }, bulkIn.maxPacketSize, prep))
+            if (prep == UsbPrep.NONE) {
+                AppLog.add("USB: device status ${statusText(deviceStatus(conn, iface))}")
+                return AndroidUsbEndpoints(conn, iface, bulkIn, bulkOut, intr)
+            }
             try {
-                recover(manager, device, conn, iface, listOfNotNull(bulkIn, bulkOut, intr), bulkIn, reset)
+                recover(manager, device, conn, iface, listOfNotNull(bulkIn, bulkOut, intr), bulkIn, prep == UsbPrep.RESET)
             } catch (e: DeviceGoneException) {
                 runCatching { conn.close() }
                 throw e
@@ -261,6 +274,17 @@ class AndroidUsbEndpoints private constructor(
         }
 
         private const val STATUS_OK = 0x2001
+
+        @Volatile
+        private var lastProbeAt = 0L
+
+        /** The probe costs seconds and repeats itself on every attempt; once a minute is enough. */
+        private fun probeDue(): Boolean {
+            val now = System.currentTimeMillis()
+            if (now - lastProbeAt < 60_000) return false
+            lastProbeAt = now
+            return true
+        }
 
         private fun hex(b: ByteArray, n: Int) =
             b.take(minOf(n, 32)).joinToString(" ") { "%02X".format(it) } + if (n > 32) " …" else ""

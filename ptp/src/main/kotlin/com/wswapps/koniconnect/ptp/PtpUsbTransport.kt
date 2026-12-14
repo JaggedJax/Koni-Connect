@@ -98,9 +98,11 @@ class PtpUsbTransport(
         sink: DataSink?,
     ): PtpResult = withContext(Dispatchers.IO + NonCancellable) {
         if (closed) throw IOException("Transport closed")
+        val started = System.nanoTime()
         try {
-            blockingTransact(op, transactionId, dataOut, sink)
+            blockingTransact(op, transactionId, dataOut, sink).also { remember(op, transactionId, started, "0x%04X".format(it.responseCode)) }
         } catch (e: Throwable) {
+            remember(op, transactionId, started, e.toString())
             // A failure mid-transaction leaves the pipe out of sync; OutOfMemoryError included.
             if (!closed) PtpSession.logger?.invoke("USB op 0x%04X (tid %d) failed: %s".format(op.code, transactionId, e))
             fail(e)
@@ -214,7 +216,20 @@ class PtpUsbTransport(
         shutdown()
     }
 
+    private val recent = ArrayDeque<String>()
+    private var opCount = 0
+
+    /** Keeps the last few operations, so the log shows what the camera was doing when a session ended. */
+    private fun remember(op: PtpOperation, tid: Long, started: Long, result: String) = synchronized(recent) {
+        opCount++
+        if (recent.size == RECENT_OPS) recent.removeFirst()
+        recent.addLast("0x%04X/%d %s %dms".format(op.code, tid, result, (System.nanoTime() - started) / 1_000_000))
+    }
+
     private fun shutdown() {
+        synchronized(recent) {
+            if (opCount > 0) PtpSession.logger?.invoke("USB session closed after $opCount ops; last: ${recent.joinToString(", ")}")
+        }
         scope.cancel()
         runCatching { io.close() }
     }
@@ -237,6 +252,7 @@ class PtpUsbTransport(
         private const val EVENT_POLL_MS = 1_000
         private const val MAX_EVENT_ERRORS = 5
         private const val MAX_LOGGED_EVENTS = 5
+        private const val RECENT_OPS = 12
         private const val EVENT_ERROR_BACKOFF_MS = 250L
         const val HANDSHAKE_TIMEOUT_MS = 5_000
         private val HANDSHAKE_OPS = setOf(OpCode.OPEN_SESSION, OpCode.CLOSE_SESSION, OpCode.GET_DEVICE_INFO)
