@@ -57,10 +57,16 @@ class CameraPrefs(context: Context) {
     val legacyTarget: WifiTarget?
         get() = prefs.getString("ssid", "")?.takeIf { it.isNotBlank() }?.let { WifiTarget(it, null, prefs.getString("passphrase", "") ?: "") }
 
-    fun clearLegacy() = prefs.edit().remove("ssid").remove("passphrase").apply()
+    fun clearLegacy() = prefs.edit().remove("ssid").remove("passphrase").remove(KEY_LEARNED_SSID).remove(KEY_LEARNED_BSSID).apply()
 
-    /** Where to connect next: the saved camera, else the pre-upgrade values, else the Nikon_WU2_ pattern. */
-    val wifiTarget: WifiTarget get() = saved?.target ?: legacyTarget ?: WifiTarget()
+    /** Network name seen while a first connect failed; lets the retry join silently instead of showing the picker. */
+    var learnedTarget: WifiTarget?
+        get() = prefs.getString(KEY_LEARNED_SSID, null)?.takeIf { it.isNotBlank() }
+            ?.let { WifiTarget(it, prefs.getString(KEY_LEARNED_BSSID, null)?.takeIf { b -> b.isNotBlank() }) }
+        set(v) = prefs.edit().putString(KEY_LEARNED_SSID, v?.ssid).putString(KEY_LEARNED_BSSID, v?.bssid).apply()
+
+    /** Where to connect next: the saved camera, else a name learned from a failed attempt, else the pre-upgrade values, else the pattern. */
+    val wifiTarget: WifiTarget get() = saved?.target ?: learnedTarget ?: legacyTarget ?: WifiTarget()
 
     /** True once the user was asked for location so the camera's Wi-Fi name can be saved. */
     var wifiNameAsked: Boolean
@@ -76,6 +82,8 @@ class CameraPrefs(context: Context) {
         const val KEY_METHOD = "last_method"
         const val KEY_GUID = "guid"
         const val KEY_SAVED = "saved_camera"
+        const val KEY_LEARNED_SSID = "learned_ssid"
+        const val KEY_LEARNED_BSSID = "learned_bssid"
         const val KEY_WIFI_NAME_ASKED = "wifi_name_asked"
     }
 }

@@ -12,6 +12,7 @@ import android.net.Network
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.wswapps.koniconnect.ptp.PtpIpClient
+import com.wswapps.koniconnect.ptp.PtpIpTransport
 import com.wswapps.koniconnect.ptp.PtpInitException
 import com.wswapps.koniconnect.settings.AppLog
 import com.wswapps.koniconnect.settings.AppPrefs
@@ -133,8 +134,10 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         // Some cameras ignore Wi-Fi PTP/IP while a USB cable is connected; note it for the log.
         if (findUsbCamera() != null) AppLog.add("A USB camera is still attached; the camera may ignore Wi-Fi until the cable is removed")
         job = scope.launch {
+            var joinedOk = false
             try {
                 val net = joinNetwork(mode, target, quiet = false)
+                joinedOk = true
                 _state.value = ConnectionState.Connecting
                 var c = connectWithRetry(net)
                 saveCamera(c, mode, target)
@@ -145,15 +148,34 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (joinedOk) learnTarget(mode, target)
+                else if (e is CameraNetworkException && target.ssid.isNotBlank() && prefs.saved == null) prefs.learnedTarget = null
                 teardown(e)
             }
         }
     }
 
+    /** Keeps the network name seen during a failed first connect, so the retry joins that network silently. */
+    private fun learnTarget(mode: JoinMode, target: WifiTarget) {
+        if (mode != JoinMode.InApp || target.ssid.isNotBlank() || prefs.saved != null) return
+        val j = network.joined ?: return
+        val ssid = j.ssid?.takeIf { it.startsWith(CameraSubnet.SSID_PREFIX) } ?: return
+        prefs.learnedTarget = WifiTarget(ssid, j.bssid)
+        AppLog.add("Kept camera Wi-Fi name for the retry: ssid='$ssid'")
+    }
+
     private fun onNetworkLost() {
-        AppLog.add("Camera Wi-Fi lost")
+        AppLog.add("Camera Wi-Fi lost; ${powerSummary()}, signal ${network.signalSummary()}")
         netUp = false
         client?.let { c -> scope.launch(Dispatchers.IO) { runCatching { c.abort() } } }
+    }
+
+    /** Device power state, to tell Android-side teardown (Doze, standby) from the camera going quiet. */
+    private fun powerSummary(): String {
+        val pm = context.getSystemService(android.os.PowerManager::class.java)
+        val um = context.getSystemService(android.app.usage.UsageStatsManager::class.java)
+        val bucket = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) um?.appStandbyBucket else null
+        return "screen=${pm?.isInteractive} idle=${pm?.isDeviceIdleMode} saver=${pm?.isPowerSaveMode} bucket=$bucket"
     }
 
     /** Joins (or waits for) the camera network. [quiet] keeps the current state, used while reconnecting. */
@@ -177,34 +199,39 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
 
     private fun isOffNetwork(e: Throwable) = e is java.net.SocketException && e.message?.contains("ENONET") == true
 
-    private suspend fun connectOnce(net: Network): PtpIpClient =
-        PtpIpClient.connect(prefs.guid, Build.MODEL, socketFactory = net.socketFactory)
+    private suspend fun connectOnce(net: Network, timeoutMs: Int = PtpIpTransport.DEFAULT_TIMEOUT_MS): PtpIpClient =
+        PtpIpClient.connect(prefs.guid, Build.MODEL, socketFactory = net.socketFactory, timeoutMs = timeoutMs)
 
     /**
-     * Three handshake attempts (2 s, 4 s apart); a camera still holding the previous session gets up to 10 s.
-     * Also used after rejoining: a camera whose Wi-Fi just came back may not be listening yet. [quiet] keeps the
-     * Reconnecting state on screen.
+     * A camera still holding the previous session gets up to 10 s. A camera that doesn't answer at all (its Wi-Fi
+     * is up but PTP/IP isn't listening yet, as after a dropped session) is probed about every second for up to
+     * [CAMERA_READY_WAIT_MS] while the link stays up, rather than giving up and dropping the network. Also used
+     * after rejoining. [quiet] keeps the Reconnecting state on screen.
      */
     private suspend fun connectWithRetry(net: Network, quiet: Boolean = false): PtpIpClient {
         val start = System.currentTimeMillis()
         var attempt = 0
+        // Short timeout only while nothing answers the TCP connect; a camera that answered gets the full time.
+        var probing = false
         while (true) {
             try {
-                return connectOnce(net)
+                return connectOnce(net, if (probing) PROBE_TIMEOUT_MS else PtpIpTransport.DEFAULT_TIMEOUT_MS)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 attempt++
-                AppLog.add("Handshake attempt $attempt failed: $e")
+                if (attempt <= 3 || attempt % 10 == 0) AppLog.add("Handshake attempt $attempt failed: $e")
                 if (isNetworkBindBlocked(e) || isOffNetwork(e)) throw e
                 if (e is PtpInitException) {
+                    probing = false
                     if (System.currentTimeMillis() - start >= PREVIOUS_SESSION_WAIT_MS) throw e
                     if (!quiet) _state.value = ConnectionState.FinishingPrevious
                     delay(1_000)
                 } else {
-                    if (attempt >= FIRST_CONNECT_ATTEMPTS) throw e
-                    // Give the camera time to free its single connection slot after the failed attempt.
-                    delay(2_000L * attempt)
+                    val silent = e is java.net.SocketTimeoutException || e is java.net.ConnectException
+                    if (!silent || !netUp || System.currentTimeMillis() - start >= CAMERA_READY_WAIT_MS) throw e
+                    probing = true
+                    delay(1_000)
                 }
             }
         }
@@ -532,7 +559,8 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
 
     private companion object {
         const val METHOD_USB = "usb"
-        const val FIRST_CONNECT_ATTEMPTS = 3
+        const val CAMERA_READY_WAIT_MS = 90_000L
+        const val PROBE_TIMEOUT_MS = 3_000
         const val PREVIOUS_SESSION_WAIT_MS = 10_000L
         val SESSION_RETRY_DELAYS_MS = listOf(0L, 1_000L, 2_000L, 4_000L, 8_000L)
         const val NETWORK_BACKOFF_MIN_MS = 2_000L

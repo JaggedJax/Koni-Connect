@@ -346,6 +346,7 @@ class DownloadQueue(
                     }
                 }
             } finally {
+                flushSkipped()
                 activeKey = null
                 _state.update { it.copy(active = false, current = null, currentKey = null, done = 0, total = 0) }
                 publish()
@@ -385,6 +386,13 @@ class DownloadQueue(
         return st is ConnectionState.Reconnecting
     }
 
+    private var skippedSaved = 0
+
+    private fun flushSkipped() {
+        if (skippedSaved > 0) AppLog.add("Skipped $skippedSaved already-saved files")
+        skippedSaved = 0
+    }
+
     private suspend fun process(job: Task) {
         val item = live[job.key] ?: return
         uris[job.key]?.let {
@@ -395,7 +403,6 @@ class DownloadQueue(
         activeKey = job.key
         _state.update { it.copy(current = item.filename, currentKey = item.key, done = 0, total = item.size) }
         publish()
-        AppLog.add("Download start: ${item.filename} (${item.size} bytes)")
         try {
             val client = manager.client ?: throw IllegalStateException("Camera disconnected")
             val serial = client.deviceInfo.serialNumber
@@ -403,11 +410,13 @@ class DownloadQueue(
             if (item.size > 0) {
                 val existing = withContext(Dispatchers.IO) { saver.findExisting(item) }
                 if (existing != null) {
-                    AppLog.add("Already saved, skipping: ${item.filename}")
+                    skippedSaved++
                     finishSaved(job, item, serial, existing, skipped = true)
                     return
                 }
             }
+            flushSkipped()
+            AppLog.add("Download start: ${item.filename} (${item.size} bytes)")
             val priority = if (job.fromBulk || job.fromCamera) PtpPriority.DOWNLOAD else PtpPriority.THUMBNAIL
             val uri = withContext(Dispatchers.IO + priority) {
                 // Handles change between sessions: confirm this one is still the same file.
