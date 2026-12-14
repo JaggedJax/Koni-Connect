@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -74,6 +75,8 @@ fun SettingsScreen(app: AppPrefs, downloads: DownloadPrefs, onBack: () -> Unit) 
     var grace by remember { mutableStateOf(app.backgroundGraceMinutes) }
     var copied by remember { mutableStateOf(false) }
     var readAccess by remember { mutableStateOf(MediaSaver.hasReadAccess(context)) }
+    // Applied on leaving so sync starts only once the folder, delete and date settings are final.
+    DisposableEffect(Unit) { onDispose { downloads.autoDownload = autoDownload } }
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     // Sync runs with the phone put away, so its notification is the only sign of progress.
     fun askNotifications() {
@@ -124,7 +127,7 @@ fun SettingsScreen(app: AppPrefs, downloads: DownloadPrefs, onBack: () -> Unit) 
             SwitchRow(R.string.camera_selected, cameraSelected) { cameraSelected = it; downloads.cameraSelected = it }
             Text(stringResource(R.string.camera_selected_hint), style = MaterialTheme.typography.bodySmall)
             SwitchRow(R.string.auto_download, autoDownload) {
-                autoDownload = it; downloads.autoDownload = it
+                autoDownload = it
                 if (it) { if (!readAccess) readPermission.launch(MediaSaver.readPermissions()) else askNotifications() }
             }
             Text(stringResource(R.string.auto_download_hint), style = MaterialTheme.typography.bodySmall)
