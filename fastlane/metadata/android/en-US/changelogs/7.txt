@@ -1,0 +1,5 @@
+- Keep photo syncing in the background with a status notification
+- More reliable USB reconnects and Wi-Fi reconnects
+- Optionally save the camera's Wi-Fi name (location permission) for faster joins
+- Troubleshooting tips when a connection fails
+- Auto download starts only after Settings is closed
