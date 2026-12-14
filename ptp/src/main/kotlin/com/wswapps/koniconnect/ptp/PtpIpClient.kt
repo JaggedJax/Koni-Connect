@@ -102,7 +102,8 @@ class PtpClient private constructor(
             port: Int = PtpIp.DEFAULT_PORT,
             socketFactory: SocketFactory = SocketFactory.getDefault(),
             keepAliveMs: Long = DEFAULT_KEEP_ALIVE_MS,
-        ): PtpClient = open(PtpIpTransport.connect(guid, friendlyName, host, port, socketFactory), keepAliveMs)
+            timeoutMs: Int = PtpIpTransport.DEFAULT_TIMEOUT_MS,
+        ): PtpClient = open(PtpIpTransport.connect(guid, friendlyName, host, port, socketFactory, timeoutMs), keepAliveMs)
 
         /** Opens a session on an already-connected [transport]; closes it (and the session, if opened) on failure. */
         suspend fun open(transport: PtpTransport, keepAliveMs: Long = DEFAULT_KEEP_ALIVE_MS): PtpClient {
