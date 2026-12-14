@@ -175,11 +175,17 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         return net
     }
 
+    private fun isOffNetwork(e: Throwable) = e is java.net.SocketException && e.message?.contains("ENONET") == true
+
     private suspend fun connectOnce(net: Network): PtpIpClient =
         PtpIpClient.connect(prefs.guid, Build.MODEL, socketFactory = net.socketFactory)
 
-    /** First connect: three handshake attempts (2 s, 4 s apart); a camera still holding the previous session gets up to 10 s. */
-    private suspend fun connectWithRetry(net: Network): PtpIpClient {
+    /**
+     * Three handshake attempts (2 s, 4 s apart); a camera still holding the previous session gets up to 10 s.
+     * Also used after rejoining: a camera whose Wi-Fi just came back may not be listening yet. [quiet] keeps the
+     * Reconnecting state on screen.
+     */
+    private suspend fun connectWithRetry(net: Network, quiet: Boolean = false): PtpIpClient {
         val start = System.currentTimeMillis()
         var attempt = 0
         while (true) {
@@ -190,10 +196,10 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
             } catch (e: Exception) {
                 attempt++
                 AppLog.add("Handshake attempt $attempt failed: $e")
-                if (isNetworkBindBlocked(e)) throw e
+                if (isNetworkBindBlocked(e) || isOffNetwork(e)) throw e
                 if (e is PtpInitException) {
                     if (System.currentTimeMillis() - start >= PREVIOUS_SESSION_WAIT_MS) throw e
-                    _state.value = ConnectionState.FinishingPrevious
+                    if (!quiet) _state.value = ConnectionState.FinishingPrevious
                     delay(1_000)
                 } else {
                     if (attempt >= FIRST_CONNECT_ATTEMPTS) throw e
@@ -243,7 +249,7 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
                 } catch (e: Exception) {
                     AppLog.add("Session reconnect attempt $attempt failed: $e")
                     // The phone is off the camera network already: handshakes can't work, so rejoin it now.
-                    if (e is java.net.SocketException && e.message?.contains("ENONET") == true) {
+                    if (isOffNetwork(e)) {
                         netUp = false
                         break
                     }
@@ -287,7 +293,7 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
             if (net == null) AppLog.add("Camera network not found within ${(System.currentTimeMillis() - started) / 1000} s")
             if (net != null) {
                 try {
-                    return connectOnce(net).also { AppLog.add("Network-level reconnect succeeded (attempt $attempt)") }
+                    return connectWithRetry(net, quiet = true).also { AppLog.add("Network-level reconnect succeeded (attempt $attempt)") }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
