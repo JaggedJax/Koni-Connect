@@ -10,6 +10,7 @@ import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.text.format.Formatter
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.wswapps.koniconnect.MainActivity
@@ -53,7 +54,7 @@ class CameraService : Service() {
         val state = app.connectionManager.state.value
         (state as? ConnectionState.Connected)?.let { model = it.model }
         ServiceCompat.startForeground(
-            this, NOTIFICATION_ID, build(state, app.downloadQueue.state.value),
+            this, NOTIFICATION_ID, build(syncStatus(state, app.downloadQueue.state.value, app.downloadQueue.prefs.autoDownload), app.downloadQueue.state.value),
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0,
         )
         if (watcher == null) watcher = scope.launch { watch() }
@@ -63,27 +64,33 @@ class CameraService : Service() {
     private suspend fun watch() {
         val manager = app.connectionManager
         val queue = app.downloadQueue
-        var last: List<Any?>? = null
+        val notifications = getSystemService(NotificationManager::class.java)
+        var last: SyncStatus? = null
         var wasActive = false
+        var hadSession = false
         combine(manager.state, queue.state, app.foreground) { c, d, fg -> Triple(c, d, fg) }.collect { (c, d, fg) ->
+            val syncOn = queue.prefs.autoDownload
             if (c is ConnectionState.Idle || c is ConnectionState.Disconnected) {
+                // With sync on and the phone put away, say so when the camera drops for good; the ongoing one is going away.
+                if (c is ConnectionState.Disconnected && hadSession && syncOn && !fg) notifyStopped()
                 stopSelfAndNotification()
                 return@collect
             }
+            notifications.cancel(STOPPED_NOTIFICATION_ID)
+            if (c is ConnectionState.Connected || c is ConnectionState.Reconnecting) hadSession = true
             (c as? ConnectionState.Connected)?.let { model = it.model }
+            (c as? ConnectionState.Reconnecting)?.let { model = it.model }
             // Keep the CPU and Wi-Fi radio awake for the whole session; with the screen off they would otherwise
             // sleep, the keep-alive polling would stall and the camera would drop the session.
             setAwake(c is ConnectionState.Connected || c is ConnectionState.Reconnecting || c is ConnectionState.Connecting)
             if (wasActive && !d.active && d.completed + d.failed > 0) notifyDone(d)
             wasActive = d.active
-            updateGrace(c is ConnectionState.Connected && !fg && !d.active && d.queued == 0)
-            val sig = listOf(
-                c::class, model, d.active, d.current, d.completed, d.queued,
-                if (d.total > 0) d.done * 100 / d.total else -1,
-            )
-            if (sig == last) return@collect
-            last = sig
-            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, build(c, d))
+            // Sync keeps the session open for as long as it is on, however long the phone is put away.
+            updateGrace(c is ConnectionState.Connected && !fg && !d.active && d.queued == 0 && !syncOn)
+            val status = syncStatus(c, d, syncOn)
+            if (status == last) return@collect
+            last = status
+            notifications.notify(NOTIFICATION_ID, build(status, d))
         }
     }
 
@@ -98,6 +105,7 @@ class CameraService : Service() {
         if (graceJob != null || minutes <= 0) return
         graceJob = scope.launch {
             delay(minutes * 60_000L)
+            if (app.downloadQueue.prefs.autoDownload) return@launch // sync was switched on meanwhile
             AppLog.add("Closing the session after $minutes min in the background")
             app.connectionManager.disconnect(forBackground = true)
         }
@@ -159,26 +167,65 @@ class CameraService : Service() {
         ),
     )
 
-    private fun build(c: ConnectionState, d: DownloadState): Notification {
+    private fun build(status: SyncStatus, d: DownloadState): Notification {
         val b = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentIntent(open())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-        when {
-            c is ConnectionState.Reconnecting -> b.setContentTitle(getString(R.string.service_reconnecting, c.model))
-            d.active -> {
+            .setShowWhen(false)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            // Readable on the lock screen, and shown at once rather than after Android's 10 s deferral.
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+        when (status) {
+            is SyncStatus.Reconnecting -> {
+                b.setContentTitle(getString(R.string.service_reconnecting, status.model))
+                if (status.syncOn) b.setContentText(getString(R.string.service_sync_resumes))
+            }
+            is SyncStatus.Transferring -> {
                 b.setSmallIcon(android.R.drawable.stat_sys_download)
-                    .setContentTitle(getString(R.string.service_downloading, d.completed + 1, d.completed + d.queued + 1))
-                    .setContentText(d.current ?: "")
-                if (d.total > 0) b.setProgress(100, (d.done * 100 / d.total).toInt(), false) else b.setProgress(0, 0, true)
+                    .setContentTitle(getString(R.string.service_downloading, status.index, status.total))
+                    .setContentText(
+                        if (status.file == null) getString(R.string.service_sync_preparing)
+                        else if (d.total > 0) getString(R.string.service_sync_file, status.file, Formatter.formatShortFileSize(this, d.done), Formatter.formatShortFileSize(this, d.total))
+                        else status.file,
+                    )
+                if (status.percent >= 0) b.setProgress(100, status.percent, false) else b.setProgress(0, 0, true)
                 b.addAction(action(ACTION_CANCEL_DOWNLOADS, R.string.cancel_downloads, 2))
             }
-            else -> b.setContentTitle(getString(R.string.service_connected, model))
+            is SyncStatus.StorageFull -> b.setContentTitle(getString(R.string.service_sync_storage_title))
+                .setContentText(resources.getQuantityString(R.plurals.service_sync_storage_text, status.waiting, status.waiting))
+            is SyncStatus.Failed -> b.setContentTitle(getString(R.string.service_sync_failed_title, model))
+                .setContentText(resources.getQuantityString(R.plurals.service_sync_failed_text, status.files, status.files))
+            is SyncStatus.Paused -> b.setContentTitle(getString(R.string.service_sync_paused, model))
+                .setContentText(resources.getQuantityString(R.plurals.service_sync_paused_text, status.waiting, status.waiting))
+            is SyncStatus.Waiting -> b.setContentTitle(getString(R.string.service_sync_on, model))
+                .setContentText(
+                    if (status.synced > 0) {
+                        resources.getQuantityString(
+                            R.plurals.service_sync_waiting, status.synced, status.synced,
+                            android.text.format.DateFormat.getTimeFormat(this).format(java.util.Date(status.lastAt)),
+                        )
+                    } else getString(R.string.service_sync_waiting_none),
+                )
+            SyncStatus.Connected -> b.setContentTitle(getString(R.string.service_connected, model))
                 .setContentText(getString(R.string.service_idle_text))
         }
         b.addAction(action(ACTION_DISCONNECT, R.string.disconnect, 1))
         return b.build()
+    }
+
+    /** The camera went away while sync was on and the phone was put away: a normal, dismissible notification. */
+    private fun notifyStopped() {
+        val n = NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
+            .setContentTitle(getString(R.string.service_sync_stopped_title))
+            .setContentText(getString(R.string.service_sync_stopped_text))
+            .setContentIntent(open())
+            .setAutoCancel(true)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(STOPPED_NOTIFICATION_ID, n)
     }
 
     private fun notifyDone(s: DownloadState) {
@@ -190,6 +237,7 @@ class CameraService : Service() {
             .setContentText(text)
             .setContentIntent(open())
             .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
         // Open shows the file saved last (the newest of the run).
         s.lastSaved?.takeIf { !it.startsWith("file:") }?.let { saved ->
             val uri = Uri.parse(saved)
@@ -207,6 +255,7 @@ class CameraService : Service() {
         const val CHANNEL = "camera"
         const val NOTIFICATION_ID = 1
         const val DONE_NOTIFICATION_ID = 2
+        const val STOPPED_NOTIFICATION_ID = 3
         const val ACTION_DISCONNECT = "com.wswapps.koniconnect.DISCONNECT"
         const val ACTION_CANCEL_DOWNLOADS = "com.wswapps.koniconnect.CANCEL_DOWNLOADS"
     }

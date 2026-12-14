@@ -84,6 +84,8 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     private var selectionBusy = false
 
     init {
+        // While this exists it follows the card itself; otherwise BackgroundSync does.
+        nikon.backgroundSync.galleryOpened()
         // Keep the queue and auto-download moving without the gallery on screen, and follow card events.
         viewModelScope.launch {
             manager.state.collectLatest { st ->
@@ -383,6 +385,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         job?.cancel()
+        nikon.backgroundSync.galleryClosed()
     }
 
     private companion object {

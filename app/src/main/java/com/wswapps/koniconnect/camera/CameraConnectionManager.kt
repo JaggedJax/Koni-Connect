@@ -73,6 +73,10 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
     @Volatile
     var needsConnection: () -> Boolean = { true }
 
+    /** True while photo sync is on: reconnecting then never gives up, however long the phone sits in the background. */
+    @Volatile
+    var keepSessionAlive: () -> Boolean = { false }
+
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
 
     @Volatile
@@ -242,7 +246,7 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
             if (needsConnection()) lastNeeded = System.currentTimeMillis()
             // A session allowed to idle in the background keeps retrying for as long as it would have stayed open
             // (forever when the grace setting is "never"). Read each pass so a settings change applies at once.
-            val grace = appPrefs.backgroundGraceMinutes
+            val grace = if (keepSessionAlive()) 0 else appPrefs.backgroundGraceMinutes
             val giveUpAfter = if (grace <= 0) Long.MAX_VALUE else maxOf(GIVE_UP_AFTER_MS, grace * 60_000L)
             if (System.currentTimeMillis() - lastNeeded > giveUpAfter || (mayPrompt && networkAttempts >= MAX_PROMPTING_ATTEMPTS)) {
                 AppLog.add("Giving up reconnecting")

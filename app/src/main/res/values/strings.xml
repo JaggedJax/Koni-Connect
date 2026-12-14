@@ -41,7 +41,33 @@
     <string name="service_connected">Connected to %1$s</string>
     <string name="service_reconnecting">Reconnecting to %1$s…</string>
     <string name="service_idle_text">Tap to open</string>
-    <string name="service_downloading">Downloading %1$d of %2$d</string>
+    <string name="service_downloading">Syncing %1$d of %2$d</string>
+    <string name="service_sync_file">%1$s · %2$s of %3$s</string>
+    <string name="service_sync_preparing">Checking the camera…</string>
+    <string name="service_sync_on">Sync on · %1$s</string>
+    <string name="service_sync_waiting_none">Waiting for new photos</string>
+    <string name="service_sync_resumes">Sync resumes automatically</string>
+    <string name="service_sync_paused">Sync paused · %1$s</string>
+    <string name="service_sync_storage_title">Sync stopped · phone storage full</string>
+    <string name="service_sync_failed_title">Sync problem · %1$s</string>
+    <string name="service_sync_stopped_title">Sync stopped</string>
+    <string name="service_sync_stopped_text">The camera disconnected. Open the app to reconnect.</string>
+    <plurals name="service_sync_waiting">
+        <item quantity="one">Waiting for new photos · %1$d photo synced, last at %2$s</item>
+        <item quantity="other">Waiting for new photos · %1$d photos synced, last at %2$s</item>
+    </plurals>
+    <plurals name="service_sync_paused_text">
+        <item quantity="one">%1$d photo waiting for the camera</item>
+        <item quantity="other">%1$d photos waiting for the camera</item>
+    </plurals>
+    <plurals name="service_sync_storage_text">
+        <item quantity="one">%1$d photo waiting. Free up space to continue.</item>
+        <item quantity="other">%1$d photos waiting. Free up space to continue.</item>
+    </plurals>
+    <plurals name="service_sync_failed_text">
+        <item quantity="one">%1$d photo failed. Open the app to retry.</item>
+        <item quantity="other">%1$d photos failed. Open the app to retry.</item>
+    </plurals>
     <string name="cancel_downloads">Cancel downloads</string>
     <string name="background_grace">Disconnect when in background</string>
     <string name="grace_never">Never</string>
@@ -154,7 +180,8 @@
     <string name="select_day">Select this day</string>
     <string name="download_to_play">Download to play</string>
     <string name="play">Play</string>
-    <string name="notif_rationale">Allow notifications to see download progress while the app is in the background.</string>
+    <string name="notif_rationale">Allow notifications to see sync progress while the app is in the background.</string>
+    <string name="auto_download_hint">Syncing keeps going with the phone locked or the app closed with Back, and a notification shows its status. While this is on the camera connection stays open and reconnects by itself, ignoring \"Disconnect when in background\".</string>
     <string name="ok">OK</string>
     <string name="auto_download">Download new photos automatically (honours \"Delete from camera after download\")</string>
     <string name="auto_download_since">Only photos taken on or after (optional)</string>
