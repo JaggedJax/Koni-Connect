@@ -242,6 +242,11 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
                     throw e
                 } catch (e: Exception) {
                     AppLog.add("Session reconnect attempt $attempt failed: $e")
+                    // The phone is off the camera network already: handshakes can't work, so rejoin it now.
+                    if (e is java.net.SocketException && e.message?.contains("ENONET") == true) {
+                        netUp = false
+                        break
+                    }
                 }
             }
         }
