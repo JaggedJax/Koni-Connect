@@ -21,6 +21,7 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 
 /** Which access point to join. A blank [ssid] means "any Nikon_WU2_…" (Android shows its picker). */
@@ -187,6 +188,37 @@ class CameraNetwork(context: Context) {
             heldCallback = cb
             cm.requestNetwork(request, cb, timeoutMs)
             cont.invokeOnCancellation { release() }
+        }
+    }
+
+    /**
+     * Reads the name of the network last joined, for when location permission arrived after joining: Android sends
+     * a newly registered callback the network's current details, now without the name redacted. Null if it stays hidden.
+     */
+    @SuppressLint("NewApi")
+    suspend fun readJoined(timeoutMs: Long = 2_000): JoinedWifi? {
+        val net = current ?: return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        var cb: ConnectivityManager.NetworkCallback? = null
+        try {
+            return withTimeoutOrNull(timeoutMs) {
+                suspendCancellableCoroutine { cont ->
+                    cb = callback(object : Listener {
+                        override fun onCapabilities(network: Network, caps: NetworkCapabilities) {
+                            if (network != net) return
+                            recordInfo(caps)
+                            val j = joined
+                            if (j?.ssid != null && cont.isActive) cont.resume(j)
+                        }
+                    }).also { cm.registerNetworkCallback(request, it) }
+                }
+            }
+        } finally {
+            cb?.let { runCatching { cm.unregisterNetworkCallback(it) } }
         }
     }
 

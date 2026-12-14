@@ -63,6 +63,10 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     private val manager = nikon.connectionManager
     private val db = nikon.catalog
     val queue = nikon.downloadQueue
+    val cameraPrefs get() = manager.prefs
+    val wifiNameUnknown get() = manager.wifiNameUnknown
+
+    suspend fun rememberWifiName() = manager.rememberWifiName()
     private val _state = MutableStateFlow(GalleryState())
     private val _status = MutableStateFlow(CameraStatus())
     private var statusClient: PtpIpClient? = null

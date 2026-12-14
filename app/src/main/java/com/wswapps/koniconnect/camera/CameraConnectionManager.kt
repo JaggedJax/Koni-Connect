@@ -287,6 +287,27 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         }
     }
 
+    /**
+     * A Wi-Fi session whose network name Android hid (no location permission when joining). The saved camera then
+     * has no SSID, so connects and auto-reconnects can only ask for any camera network, often through the picker.
+     */
+    val wifiNameUnknown: Boolean
+        get() = !usbSession && _state.value is ConnectionState.Connected && prefs.saved?.let { it.ssid.isBlank() && it.serial == client?.deviceInfo?.serialNumber } == true
+
+    /** Saves the current camera network's name once Android shares it; false if it is still hidden. */
+    suspend fun rememberWifiName(): Boolean {
+        val j = network.readJoined()
+        val s = prefs.saved
+        val ssid = j?.ssid
+        if (ssid == null || s == null || !ssid.startsWith(CameraSubnet.SSID_PREFIX)) {
+            AppLog.add("Camera Wi-Fi name still hidden: ${j ?: "no details"}")
+            return false
+        }
+        prefs.saved = s.copy(ssid = ssid, bssid = j.bssid ?: s.bssid)
+        AppLog.add("Remembered camera Wi-Fi: ssid='$ssid' bssid=${j.bssid}")
+        return true
+    }
+
     /** Stores the camera so later connects can target it exactly and skip the system picker. */
     private fun saveCamera(c: PtpIpClient, mode: JoinMode, target: WifiTarget) {
         val serial = c.deviceInfo.serialNumber
