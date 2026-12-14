@@ -42,10 +42,29 @@ class AndroidUsbEndpoints private constructor(
         var off = 0
         while (off < data.size) {
             val chunk = data.copyOfRange(off, minOf(data.size, off + MAX_WRITE))
-            val n = transfer { conn.bulkTransfer(bulkOut, chunk, chunk.size, timeoutMs) }
-            if (n < 0) throw IOException("USB write failed ($off/${data.size} bytes sent)")
+            val started = System.nanoTime()
+            var n = transfer { conn.bulkTransfer(bulkOut, chunk, chunk.size, timeoutMs) }
+            var ms = (System.nanoTime() - started) / 1_000_000
+            if (n < 0 && !closed.get()) {
+                AppLog.add("USB: bulk write failed after $ms ms ($off/${data.size} bytes sent)")
+                // A fast failure before anything was sent is a stalled or out-of-step endpoint: reset it and try once more.
+                if (off == 0 && ms < timeoutMs / 2) {
+                    unstall(bulkOut)
+                    val again = System.nanoTime()
+                    n = transfer { conn.bulkTransfer(bulkOut, chunk, chunk.size, timeoutMs) }
+                    ms = (System.nanoTime() - again) / 1_000_000
+                    AppLog.add("USB: write retry ${if (n < 0) "failed" else "worked"} after $ms ms")
+                }
+            }
+            if (n < 0) throw IOException("USB write failed ($off/${data.size} bytes sent, $ms ms)")
             off += n
         }
+    }
+
+    /** Clears [ep]'s halt on the camera and resets the phone's side of its endpoints. */
+    private fun unstall(ep: UsbEndpoint) {
+        val r = conn.controlTransfer(REQ_ENDPOINT_OUT, CLEAR_FEATURE, ENDPOINT_HALT, ep.address, null, 0, CONTROL_TIMEOUT_MS)
+        AppLog.add("USB: clear-halt 0x%02X -> %d, set-interface -> %s".format(ep.address, r, runCatching { conn.setInterface(iface) }.getOrNull()))
     }
 
     override fun bulkRead(buf: ByteArray, timeoutMs: Int): Int {
@@ -109,6 +128,10 @@ class AndroidUsbEndpoints private constructor(
             val bulkOut = eps.firstOrNull { it.type == UsbConstants.USB_ENDPOINT_XFER_BULK && it.direction == UsbConstants.USB_DIR_OUT }
             val intr = eps.firstOrNull { it.type == UsbConstants.USB_ENDPOINT_XFER_INT && it.direction == UsbConstants.USB_DIR_IN }
             if (bulkIn == null || bulkOut == null) throw IOException("USB interface is missing bulk endpoints")
+            AppLog.add(
+                "USB: %s %s vid=%04X pid=%04X, %d interface(s), PTP interface %d has %d endpoint(s)"
+                    .format(device.manufacturerName ?: "?", device.productName ?: "?", device.vendorId, device.productId, device.interfaceCount, iface.id, iface.endpointCount),
+            )
             val conn = manager.openDevice(device) ?: throw IOException("Could not open USB device")
             if (!conn.claimInterface(iface, true)) {
                 conn.close()
@@ -126,6 +149,17 @@ class AndroidUsbEndpoints private constructor(
             return AndroidUsbEndpoints(conn, iface, bulkIn, bulkOut, intr)
         }
 
+        private const val STATUS_OK = 0x2001
+
+        private fun statusText(status: Int) = if (status < 0) "n/a (control pipe silent)" else "0x%04X".format(status)
+
+        /** PTP class GetDeviceStatus: the status code, or -1 if the control pipe did not answer. */
+        private fun deviceStatus(conn: UsbDeviceConnection, iface: UsbInterface): Int {
+            val b = ByteArray(4)
+            val n = conn.controlTransfer(REQ_CLASS_IN, PTP_GET_DEVICE_STATUS, 0, iface.id, b, b.size, CONTROL_TIMEOUT_MS)
+            return if (n >= 4) (b[2].toInt() and 0xFF) or ((b[3].toInt() and 0xFF) shl 8) else -1
+        }
+
         /**
          * Clears leftovers of an earlier session: stalled pipes on every endpoint and stale responses on bulk-IN.
          * [reset] first sends the PTP Device Reset, after which the camera may re-enumerate under a new device name.
@@ -134,21 +168,24 @@ class AndroidUsbEndpoints private constructor(
             manager: UsbManager, device: UsbDevice, conn: UsbDeviceConnection, iface: UsbInterface,
             endpoints: List<UsbEndpoint>, bulkIn: UsbEndpoint, reset: Boolean,
         ) {
+            AppLog.add("USB: device status before recovery ${statusText(deviceStatus(conn, iface))}")
             if (reset) {
                 conn.controlTransfer(REQ_CLASS_OUT, PTP_DEVICE_RESET, 0, iface.id, null, 0, CONTROL_TIMEOUT_MS)
-                val status = ByteArray(4)
-                var lastStatus = 0
+                var status = -1
                 val deadline = System.nanoTime() + RESET_WAIT_MS * 1_000_000
                 while (System.nanoTime() < deadline) {
-                    val n = conn.controlTransfer(REQ_CLASS_IN, PTP_GET_DEVICE_STATUS, 0, iface.id, status, status.size, CONTROL_TIMEOUT_MS)
-                    lastStatus = n
-                    if (n >= 4 && (status[2].toInt() and 0xFF) == 0x01 && status[3].toInt() == 0x20) break // 0x2001 OK
+                    status = deviceStatus(conn, iface)
+                    if (status == STATUS_OK) break
                     Thread.sleep(100)
                 }
-                AppLog.add("USB: device reset sent, status read=$lastStatus")
-                if (lastStatus < 0 && manager.deviceList[device.deviceName] == null) throw DeviceGoneException()
+                AppLog.add("USB: device reset sent, status ${statusText(status)}")
+                if (status < 0 && manager.deviceList[device.deviceName] == null) throw DeviceGoneException()
             }
-            for (ep in endpoints) conn.controlTransfer(REQ_ENDPOINT_OUT, CLEAR_FEATURE, ENDPOINT_HALT, ep.address, null, 0, CONTROL_TIMEOUT_MS)
+            val cleared = endpoints.map { ep ->
+                "0x%02X=%d".format(ep.address, conn.controlTransfer(REQ_ENDPOINT_OUT, CLEAR_FEATURE, ENDPOINT_HALT, ep.address, null, 0, CONTROL_TIMEOUT_MS))
+            }
+            // Clearing a halt over the control pipe only resets the camera's side; this resets the phone's side too.
+            AppLog.add("USB: clear-halt ${cleared.joinToString(" ")}, set-interface -> ${conn.setInterface(iface)}")
             val buf = ByteArray(maxOf(bulkIn.maxPacketSize, 512))
             var drained = 0
             repeat(MAX_DRAIN_READS) {

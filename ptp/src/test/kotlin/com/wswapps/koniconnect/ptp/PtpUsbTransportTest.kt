@@ -14,6 +14,7 @@ private class FakeUsb(private val reply: (PtpUsb.Container, ByteArray?) -> List<
     override val maxPacketSize = 512
     val written = mutableListOf<ByteArray>()
     val readTimeouts = mutableListOf<Int>()
+    val writeTimeouts = mutableListOf<Int>()
     @Volatile var interrupt: () -> Int = { Thread.sleep(20); -1 }
     private val inQueue = LinkedBlockingQueue<ByteArray>()
     @Volatile var closed = false
@@ -21,6 +22,7 @@ private class FakeUsb(private val reply: (PtpUsb.Container, ByteArray?) -> List<
     override fun bulkWrite(data: ByteArray, timeoutMs: Int) {
         if (closed) throw IOException("closed")
         written += data
+        writeTimeouts += timeoutMs
         val r = PtpReader(data)
         r.u32(); val type = r.u16(); val code = r.u16(); val tid = r.u32()
         if (type == PtpUsb.Type.COMMAND) {
@@ -137,6 +139,7 @@ class PtpUsbTransportTest {
         t.transact(PtpOperation(OpCode.OPEN_SESSION, listOf(1)), 0)
         t.transact(PtpOperation(OpCode.DELETE_OBJECT, listOf(1)), 1)
         assertEquals(listOf(1_234, PtpUsbTransport.READ_TIMEOUT_MS), usb.readTimeouts.distinct())
+        assertEquals(listOf(1_234, PtpUsbTransport.TIMEOUT_MS), usb.writeTimeouts.distinct())
     }
 
     @Test fun transientInterruptErrorsDoNotCloseTheSession() = runBlocking {

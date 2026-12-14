@@ -92,10 +92,11 @@ class PtpUsbTransport(
     }
 
     private fun blockingTransact(op: PtpOperation, tid: Long, dataOut: ByteArray?, sink: DataSink?): PtpResult {
-        io.bulkWrite(PtpUsb.encodeCommand(op, tid), TIMEOUT_MS)
-        if (dataOut != null) sendData(op.code, tid, dataOut)
         // Session setup and teardown answer at once; a silent camera there is stuck, not busy.
-        val timeout = if (op.code in HANDSHAKE_OPS) handshakeTimeoutMs else READ_TIMEOUT_MS
+        val handshake = op.code in HANDSHAKE_OPS
+        val timeout = if (handshake) handshakeTimeoutMs else READ_TIMEOUT_MS
+        io.bulkWrite(PtpUsb.encodeCommand(op, tid), if (handshake) handshakeTimeoutMs else TIMEOUT_MS)
+        if (dataOut != null) sendData(op.code, tid, dataOut)
 
         var data: ByteArrayOutputStream? = null
         var sawData = false
