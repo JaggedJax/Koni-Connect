@@ -119,6 +119,8 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         usbSession = false
         resumeOnForeground = false
         AppLog.add("Connecting via Wi-Fi ($mode)")
+        // Some cameras ignore Wi-Fi PTP/IP while a USB cable is connected; note it for the log.
+        if (findUsbCamera() != null) AppLog.add("A USB camera is still attached; the camera may ignore Wi-Fi until the cable is removed")
         job = scope.launch {
             try {
                 val net = joinNetwork(mode, target, quiet = false)
@@ -165,7 +167,7 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
     private suspend fun connectOnce(net: Network): PtpIpClient =
         PtpIpClient.connect(prefs.guid, Build.MODEL, socketFactory = net.socketFactory)
 
-    /** First connect: three handshake attempts; a camera still holding the previous session gets up to 10 s. */
+    /** First connect: three handshake attempts (2 s, 4 s apart); a camera still holding the previous session gets up to 10 s. */
     private suspend fun connectWithRetry(net: Network): PtpIpClient {
         val start = System.currentTimeMillis()
         var attempt = 0
@@ -184,7 +186,8 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
                     delay(1_000)
                 } else {
                     if (attempt >= FIRST_CONNECT_ATTEMPTS) throw e
-                    delay(1_000L * attempt)
+                    // Give the camera time to free its single connection slot after the failed attempt.
+                    delay(2_000L * attempt)
                 }
             }
         }
