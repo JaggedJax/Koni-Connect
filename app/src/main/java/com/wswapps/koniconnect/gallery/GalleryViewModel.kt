@@ -98,7 +98,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 if (st !is ConnectionState.Connected || c == null) return@collectLatest
                 queue.attach(c.deviceInfo.serialNumber)
                 if (c !== client) {
-                    if (queue.hasPending() || queue.prefs.autoDownload) load()
+                    if (queue.hasPending() || queue.prefs.autoSyncOn) load()
                     else viewModelScope.launch { fetchCameraSelected(c) }
                 }
                 c.events.collect { handleEvent(c, it) }
@@ -204,7 +204,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 try {
                     fetchCameraSelected(c)
                     withContext(PtpPriority.LISTING) { list(c, serial, cached) }
-                    if (queue.prefs.autoDownload) {
+                    if (queue.prefs.autoSyncOn) {
                         queue.enqueue(newItems(auto = true))
                         nikon.backgroundSync.markCaughtUp(c)
                     }
@@ -341,7 +341,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         eventsApplied = true
         queue.offerListing(c, listOf(item), false)
         withContext(Dispatchers.IO) { db.merge(c.deviceInfo.serialNumber, listOf(item)) }
-        if (queue.prefs.autoDownload && queue.prefs.acceptsAuto(item) && item.key !in queue.downloaded.value) queue.enqueue(listOf(item))
+        if (queue.prefs.autoSyncOn && queue.prefs.acceptsAuto(item) && item.key !in queue.downloaded.value) queue.enqueue(listOf(item))
     }
 
     private suspend fun removeObject(c: PtpIpClient, handle: Long) {

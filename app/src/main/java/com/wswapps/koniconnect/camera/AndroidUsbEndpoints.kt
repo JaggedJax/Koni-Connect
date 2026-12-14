@@ -59,7 +59,7 @@ class AndroidUsbEndpoints private constructor(
                 AppLog.add("USB: bulk write failed after $ms ms ($off/${data.size} bytes sent)")
                 // A fast failure before anything of the transaction was sent is a stalled or out-of-step endpoint: reset it and try once more.
                 if (startOfTransaction && off == 0 && ms < timeoutMs / 2) {
-                    unstall(bulkOut, resetInterface = true)
+                    unstall(bulkOut, resetInterface = false)
                     val again = System.nanoTime()
                     n = transfer { conn.bulkTransfer(bulkOut, chunk, chunk.size, timeoutMs) }
                     ms = (System.nanoTime() - again) / 1_000_000
@@ -140,15 +140,15 @@ class AndroidUsbEndpoints private constructor(
     }
 
     /**
-     * Clears [ep]'s halt on the camera; with [resetInterface] also resets the phone's side of every endpoint,
-     * which is only safe when no transaction is running. Counted as in flight so [close] waits for it.
+     * Clears [ep]'s halt on the camera; with [resetInterface], and only if it was halted, also resets the phone's
+     * side of every endpoint, which is only safe when no transaction is running. Counted as in flight so [close] waits for it.
      */
     private fun unstall(ep: UsbEndpoint, resetInterface: Boolean) {
         try {
             // Only an endpoint the camera says is halted: an unneeded clear-halt can leave a D5300 refusing commands.
             val halted = transfer { isHalted(conn, ep) }
             val r = if (halted != false) transfer { conn.controlTransfer(REQ_ENDPOINT_OUT, CLEAR_FEATURE, ENDPOINT_HALT, ep.address, null, 0, CONTROL_TIMEOUT_MS) } else null
-            val set = if (resetInterface) transfer { conn.setInterface(iface) } else null
+            val set = if (resetInterface && r != null) transfer { conn.setInterface(iface) } else null
             AppLog.add("USB: 0x%02X halted=%s%s%s".format(ep.address, halted ?: "?", r?.let { ", clear-halt -> $it" } ?: "", set?.let { ", set-interface -> $it" } ?: ""))
         } catch (e: IOException) {
             // Closed meanwhile; the caller's next transfer reports it.

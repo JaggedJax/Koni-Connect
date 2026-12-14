@@ -300,8 +300,10 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
                     AppLog.add("Handshake after rejoin failed: $e")
                 }
             }
-            // The long exact request already waited; just a short pause before the next one.
-            if (exact && net == null) {
+            // The long exact request already waited; just a short pause before the next one. One that failed at
+            // once (Wi-Fi off, request refused) takes the normal backoff so it doesn't spin.
+            val waited = System.currentTimeMillis() - started
+            if (exact && net == null && waited >= attemptMs / 2) {
                 delay(NETWORK_BACKOFF_MIN_MS)
                 continue
             }
@@ -444,14 +446,13 @@ class CameraConnectionManager(private val context: Context, private val appPrefs
         throw last ?: IOException("USB connection failed")
     }
 
-    /** The camera to use: [previous] again if it is still there, else the same model under a new name, else any camera. */
+    /** [previous] again if it is still there, else the same model under a new name (after a reset); never another camera. */
     private suspend fun awaitUsbCamera(usb: UsbManager, previous: UsbDevice, waitMs: Long): UsbDevice? {
         val deadline = System.currentTimeMillis() + waitMs
+        fun same(d: UsbDevice) = d.vendorId == previous.vendorId && d.productId == previous.productId && AndroidUsbEndpoints.isCamera(d)
         while (true) {
-            usb.deviceList[previous.deviceName]
-                ?.takeIf { it.vendorId == previous.vendorId && it.productId == previous.productId && AndroidUsbEndpoints.isCamera(it) }
-                ?.let { return it }
-            findUsbCamera(previous)?.let { return it }
+            usb.deviceList[previous.deviceName]?.takeIf { same(it) }?.let { return it }
+            usb.deviceList.values.firstOrNull { same(it) }?.let { return it }
             if (System.currentTimeMillis() >= deadline) return null
             delay(250)
         }

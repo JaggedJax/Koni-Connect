@@ -11,12 +11,17 @@ class SyncStatusTest {
 
     @Test fun transferringShowsPositionAndPercent() {
         val d = DownloadState(active = true, current = "DSC_1.NEF", done = 25, total = 100, queued = 2, completed = 1)
-        assertEquals(SyncStatus.Transferring(2, 4, "DSC_1.NEF", 25), syncStatus(connected, d, syncOn = true))
+        assertEquals(SyncStatus.Transferring(2, 4, "DSC_1.NEF", 25, syncOn = true), syncStatus(connected, d, syncOn = true))
     }
 
     @Test fun unknownSizeHasNoPercent() {
         val d = DownloadState(active = true, current = "a.jpg", total = 0)
         assertEquals(-1, (syncStatus(connected, d, syncOn = false) as SyncStatus.Transferring).percent)
+    }
+
+    @Test fun manualDownloadIsNotCalledSync() {
+        val d = DownloadState(active = true, current = "a.jpg")
+        assertEquals(false, (syncStatus(connected, d, syncOn = false) as SyncStatus.Transferring).syncOn)
     }
 
     @Test fun reconnectingWinsOverEverything() {

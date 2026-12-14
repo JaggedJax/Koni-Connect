@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +47,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.wswapps.koniconnect.R
 import com.wswapps.koniconnect.download.DownloadPrefs
 import com.wswapps.koniconnect.download.FileMode
@@ -74,6 +78,19 @@ fun SettingsScreen(app: AppPrefs, downloads: DownloadPrefs, onBack: () -> Unit) 
     var grace by remember { mutableStateOf(app.backgroundGraceMinutes) }
     var copied by remember { mutableStateOf(false) }
     var readAccess by remember { mutableStateOf(MediaSaver.hasReadAccess(context)) }
+    // Saved at once, but a sync switched on here starts only when Settings is closed or the app is left.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_START) downloads.holdAutoStart(true)
+            if (e == Lifecycle.Event.ON_STOP) downloads.holdAutoStart(false)
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            downloads.holdAutoStart(false)
+        }
+    }
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     // Sync runs with the phone put away, so its notification is the only sign of progress.
     fun askNotifications() {
