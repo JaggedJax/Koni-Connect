@@ -85,13 +85,7 @@ class PtpClient private constructor(
         if (_state.value != ConnectionState.Connected) return
         _state.value = ConnectionState.Disconnected
         keepAlive?.cancel()
-        withContext(NonCancellable) {
-            // Blocking socket I/O can't be cancelled, so time-box via a separate job, then close the sockets.
-            val closing = CoroutineScope(Dispatchers.IO).launch { runCatching { session.closeSession() } }
-            val closed = withTimeoutOrNull(2_000) { closing.join() } != null
-            PtpSession.logger?.invoke(if (closed) "CloseSession finished" else "CloseSession not finished after 2 s; dropping the connection")
-            transport.close()
-        }
+        withContext(NonCancellable) { closeQuietly(session, transport) }
         scope.cancel()
     }
 
@@ -110,18 +104,30 @@ class PtpClient private constructor(
             keepAliveMs: Long = DEFAULT_KEEP_ALIVE_MS,
         ): PtpClient = open(PtpIpTransport.connect(guid, friendlyName, host, port, socketFactory), keepAliveMs)
 
-        /** Opens a session on an already-connected [transport]; closes it on failure. */
+        /** Opens a session on an already-connected [transport]; closes it (and the session, if opened) on failure. */
         suspend fun open(transport: PtpTransport, keepAliveMs: Long = DEFAULT_KEEP_ALIVE_MS): PtpClient {
+            val session = PtpSession(transport)
+            var opened = false
             try {
-                val session = PtpSession(transport)
                 session.openSession()
+                opened = true
                 val info = session.getDeviceInfo()
                 currentCoroutineContext().ensureActive()
                 return PtpClient(transport, session, info, keepAliveMs).also { it.start() }
             } catch (e: Throwable) {
+                // A session left open would make the camera refuse or confuse the next connection.
+                if (opened && !transport.closedSignal.isCompleted) withContext(NonCancellable) { closeQuietly(session, transport) }
                 transport.close()
                 throw e
             }
+        }
+
+        /** CloseSession, then close [transport]. Blocking I/O can't be cancelled, so CloseSession is time-boxed in its own job. */
+        private suspend fun closeQuietly(session: PtpSession, transport: PtpTransport) {
+            val closing = CoroutineScope(Dispatchers.IO).launch { runCatching { session.closeSession() } }
+            val closed = withTimeoutOrNull(2_000) { closing.join() } != null
+            PtpSession.logger?.invoke(if (closed) "CloseSession finished" else "CloseSession not finished after 2 s; dropping the connection")
+            transport.close()
         }
     }
 }

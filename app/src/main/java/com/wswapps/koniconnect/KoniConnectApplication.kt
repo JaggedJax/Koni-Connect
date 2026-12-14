@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import com.wswapps.koniconnect.camera.CameraConnectionManager
+import com.wswapps.koniconnect.download.BackgroundSync
 import com.wswapps.koniconnect.download.DownloadPrefs
 import com.wswapps.koniconnect.download.DownloadQueue
 import com.wswapps.koniconnect.gallery.CatalogDb
@@ -37,6 +38,9 @@ class KoniConnectApplication : Application() {
     lateinit var keepAwake: KeepAwake
         private set
 
+    lateinit var backgroundSync: BackgroundSync
+        private set
+
     private val _foreground = MutableStateFlow(false)
 
     /** True while any activity of the app is started. */
@@ -51,6 +55,8 @@ class KoniConnectApplication : Application() {
         catalog = CatalogDb(this)
         keepAwake = KeepAwake(this)
         downloadQueue = DownloadQueue(this, connectionManager, catalog, DownloadPrefs(this), keepAwake)
+        backgroundSync = BackgroundSync(connectionManager, downloadQueue, keepAwake)
+        connectionManager.keepSessionAlive = { downloadQueue.prefs.autoDownload }
 
         var started = 0
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {

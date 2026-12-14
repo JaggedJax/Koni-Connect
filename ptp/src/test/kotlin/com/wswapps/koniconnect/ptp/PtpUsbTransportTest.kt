@@ -13,12 +13,21 @@ import kotlin.test.assertTrue
 private class FakeUsb(private val reply: (PtpUsb.Container, ByteArray?) -> List<ByteArray>) : UsbEndpoints {
     override val maxPacketSize = 512
     val written = mutableListOf<ByteArray>()
+    val readTimeouts = mutableListOf<Int>()
+    val writeTimeouts = mutableListOf<Int>()
+    val writeStarts = mutableListOf<Boolean>()
+    val readStarts = mutableListOf<Boolean>()
+    @Volatile var interrupt: () -> Int = { Thread.sleep(20); -1 }
+    @Volatile var onClearInterruptHalt: () -> Unit = {}
+    val interruptHaltsCleared = java.util.concurrent.atomic.AtomicInteger()
     private val inQueue = LinkedBlockingQueue<ByteArray>()
     @Volatile var closed = false
 
-    override fun bulkWrite(data: ByteArray, timeoutMs: Int) {
+    override fun bulkWrite(data: ByteArray, timeoutMs: Int, startOfTransaction: Boolean) {
         if (closed) throw IOException("closed")
+        writeStarts += startOfTransaction
         written += data
+        writeTimeouts += timeoutMs
         val r = PtpReader(data)
         r.u32(); val type = r.u16(); val code = r.u16(); val tid = r.u32()
         if (type == PtpUsb.Type.COMMAND) {
@@ -28,7 +37,9 @@ private class FakeUsb(private val reply: (PtpUsb.Container, ByteArray?) -> List<
         }
     }
 
-    override fun bulkRead(buf: ByteArray, timeoutMs: Int): Int {
+    override fun bulkRead(buf: ByteArray, timeoutMs: Int, containerStart: Boolean): Int {
+        readTimeouts += timeoutMs
+        readStarts += containerStart
         val p = inQueue.poll(minOf(timeoutMs, 200).toLong(), java.util.concurrent.TimeUnit.MILLISECONDS) ?: throw IOException("timeout")
         p.copyInto(buf)
         return p.size
@@ -36,8 +47,12 @@ private class FakeUsb(private val reply: (PtpUsb.Container, ByteArray?) -> List<
 
     override fun interruptRead(buf: ByteArray, timeoutMs: Int): Int {
         if (closed) throw IOException("detached")
-        Thread.sleep(20)
-        return -1
+        return interrupt()
+    }
+
+    override fun clearInterruptHalt() {
+        interruptHaltsCleared.incrementAndGet()
+        onClearInterruptHalt()
     }
 
     override fun close() { closed = true }
@@ -127,5 +142,65 @@ class PtpUsbTransportTest {
         val t = PtpUsbTransport(usb)
         assertFailsWith<IOException> { t.transact(PtpOperation(OpCode.GET_DEVICE_INFO), 3) }
         assertTrue(t.closedSignal.isCompleted)
+    }
+
+    @Test fun handshakeOperationsUseTheShortTimeout() = runBlocking {
+        val usb = FakeUsb { c, _ -> listOf(ok(c.transactionId)) }
+        val t = PtpUsbTransport(usb, handshakeTimeoutMs = 1_234)
+        t.transact(PtpOperation(OpCode.OPEN_SESSION, listOf(1)), 0)
+        t.transact(PtpOperation(OpCode.DELETE_OBJECT, listOf(1)), 1)
+        assertEquals(listOf(1_234, PtpUsbTransport.READ_TIMEOUT_MS), usb.readTimeouts.distinct())
+        assertEquals(listOf(1_234, PtpUsbTransport.TIMEOUT_MS), usb.writeTimeouts.distinct())
+    }
+
+    @Test fun transientInterruptErrorsDoNotCloseTheSession() = runBlocking {
+        val usb = FakeUsb { c, _ -> listOf(ok(c.transactionId)) }
+        var errors = 0
+        usb.interrupt = { if (errors++ < 3) throw IOException("stall") else { Thread.sleep(20); -1 } }
+        val t = PtpUsbTransport(usb)
+        t.startEventLoop()
+        Thread.sleep(1_500)
+        assertTrue(errors > 3)
+        assertTrue(!t.closedSignal.isCompleted)
+        assertEquals(ResponseCode.OK, t.transact(PtpOperation(OpCode.DELETE_OBJECT, listOf(1)), 1).responseCode)
+        t.close()
+    }
+
+    @Test fun persistentInterruptErrorsCloseTheTransport() = runBlocking {
+        val usb = FakeUsb { c, _ -> listOf(ok(c.transactionId)) }
+        usb.interrupt = { throw IOException("gone") }
+        val t = PtpUsbTransport(usb)
+        t.startEventLoop()
+        assertTrue(t.closedSignal.await() is IOException)
+        repeat(50) { if (!usb.closed) Thread.sleep(20) }
+        assertTrue(usb.closed)
+    }
+
+    @Test fun stalledInterruptPipeIsClearedAndTheSessionSurvives() = runBlocking {
+        val usb = FakeUsb { c, _ -> listOf(ok(c.transactionId)) }
+        val stalled = java.util.concurrent.atomic.AtomicBoolean(true)
+        usb.interrupt = { if (stalled.get()) throw IOException("stalled") else { Thread.sleep(20); -1 } }
+        usb.onClearInterruptHalt = { stalled.set(false) }
+        val t = PtpUsbTransport(usb)
+        t.startEventLoop()
+        Thread.sleep(1_500)
+        assertTrue(usb.interruptHaltsCleared.get() >= 1)
+        assertTrue(!t.closedSignal.isCompleted)
+        assertEquals(ResponseCode.OK, t.transact(PtpOperation(OpCode.DELETE_OBJECT, listOf(1)), 1).responseCode)
+        t.close()
+    }
+
+    @Test fun onlyTheCommandWriteMayResetAStalledEndpoint() = runBlocking {
+        val usb = FakeUsb { c, _ -> listOf(ok(c.transactionId)) }
+        PtpUsbTransport(usb).transact(PtpOperation(OpCode.SET_DEVICE_PROP_VALUE, listOf(0x5001)), 2, dataOut = ByteArray(150_000))
+        assertEquals(true, usb.writeStarts.first())
+        assertTrue(usb.writeStarts.drop(1).isNotEmpty() && usb.writeStarts.drop(1).none { it })
+    }
+
+    @Test fun onlyReadsWaitingForANewContainerAreMarkedAsSuch() = runBlocking {
+        val usb = FakeUsb { c, _ -> listOf(PtpUsb.encode(PtpUsb.Type.DATA, c.code, c.transactionId, ByteArray(20_000)), ok(c.transactionId)) }
+        PtpUsbTransport(usb).transact(PtpOperation(OpCode.GET_OBJECT, listOf(1)), 3)
+        // Data header, two body packets, response header.
+        assertEquals(listOf(true, false, false, true), usb.readStarts)
     }
 }

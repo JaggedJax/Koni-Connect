@@ -1,12 +1,16 @@
 package com.wswapps.koniconnect.ui
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import com.wswapps.koniconnect.download.MediaSaver
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -70,8 +74,17 @@ fun SettingsScreen(app: AppPrefs, downloads: DownloadPrefs, onBack: () -> Unit) 
     var grace by remember { mutableStateOf(app.backgroundGraceMinutes) }
     var copied by remember { mutableStateOf(false) }
     var readAccess by remember { mutableStateOf(MediaSaver.hasReadAccess(context)) }
+    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    // Sync runs with the phone put away, so its notification is the only sign of progress.
+    fun askNotifications() {
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            downloads.notificationsAsked = true
+            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     val readPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         readAccess = MediaSaver.hasReadAccess(context)
+        if (autoDownload) askNotifications()
     }
 
     Scaffold(
@@ -112,8 +125,9 @@ fun SettingsScreen(app: AppPrefs, downloads: DownloadPrefs, onBack: () -> Unit) 
             Text(stringResource(R.string.camera_selected_hint), style = MaterialTheme.typography.bodySmall)
             SwitchRow(R.string.auto_download, autoDownload) {
                 autoDownload = it; downloads.autoDownload = it
-                if (it && !readAccess) readPermission.launch(MediaSaver.readPermissions())
+                if (it) { if (!readAccess) readPermission.launch(MediaSaver.readPermissions()) else askNotifications() }
             }
+            Text(stringResource(R.string.auto_download_hint), style = MaterialTheme.typography.bodySmall)
             if (MediaSaver.readPermissions().isNotEmpty()) {
                 OutlinedButton(onClick = { readPermission.launch(MediaSaver.readPermissions()) }, enabled = !readAccess, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(if (readAccess) R.string.detect_saved_granted else R.string.detect_saved))

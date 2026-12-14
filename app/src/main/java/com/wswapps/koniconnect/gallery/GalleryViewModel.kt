@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -62,6 +63,10 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     private val manager = nikon.connectionManager
     private val db = nikon.catalog
     val queue = nikon.downloadQueue
+    val cameraPrefs get() = manager.prefs
+    val wifiNameUnknown get() = manager.wifiNameUnknown
+
+    suspend fun rememberWifiName() = manager.rememberWifiName()
     private val _state = MutableStateFlow(GalleryState())
     private val _status = MutableStateFlow(CameraStatus())
     private var statusClient: PtpIpClient? = null
@@ -84,6 +89,8 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     private var selectionBusy = false
 
     init {
+        // While this exists it follows the card itself; otherwise BackgroundSync does.
+        nikon.backgroundSync.galleryOpened()
         // Keep the queue and auto-download moving without the gallery on screen, and follow card events.
         viewModelScope.launch {
             manager.state.collectLatest { st ->
@@ -95,6 +102,17 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                     else viewModelScope.launch { fetchCameraSelected(c) }
                 }
                 c.events.collect { handleEvent(c, it) }
+            }
+        }
+        // Switching auto-download on after connecting queues what is already new on the card.
+        viewModelScope.launch {
+            queue.prefs.autoDownloadFlow.drop(1).collect { on ->
+                val c = manager.client
+                if (on && c != null && !_state.value.loading) {
+                    queue.enqueue(newItems(auto = true))
+                    // Only a listing of this session that worked covers the card; otherwise background sync lists it.
+                    if (c === client && _state.value.error == null) nikon.backgroundSync.markCaughtUp(c)
+                }
             }
         }
         // Reload once a delete-after-download run finishes so removed files leave the grid.
@@ -186,7 +204,10 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 try {
                     fetchCameraSelected(c)
                     withContext(PtpPriority.LISTING) { list(c, serial, cached) }
-                    if (queue.prefs.autoDownload) queue.enqueue(newItems(auto = true))
+                    if (queue.prefs.autoDownload) {
+                        queue.enqueue(newItems(auto = true))
+                        nikon.backgroundSync.markCaughtUp(c)
+                    }
                     if (eventsDuringLoad) { eventsDuringLoad = false; load() }
                 } catch (e: CancellationException) {
                     throw e
@@ -383,6 +404,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         job?.cancel()
+        nikon.backgroundSync.galleryClosed()
     }
 
     private companion object {

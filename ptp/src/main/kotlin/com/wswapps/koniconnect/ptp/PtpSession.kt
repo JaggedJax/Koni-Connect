@@ -7,7 +7,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicIntegerArray
 
-/** One PTP session over a [PtpTransport]. Operations are serialised; IDs are never reused. */
+/** One PTP session over a [PtpTransport]. Operations are serialised; IDs are not reused within a session. */
 open class PtpSession(private val transport: PtpTransport, private val sessionId: Long = 1) : Closeable {
     private val mutex = Mutex()
     private val waiting = AtomicIntegerArray(PtpPriority.LEVELS)
@@ -63,11 +63,42 @@ open class PtpSession(private val transport: PtpTransport, private val sessionId
 
     suspend fun transact(code: Int, vararg params: Long) = transact(PtpOperation(code, params.toList()))
 
+    /**
+     * Opens the session. A camera that still holds one from an earlier connection answers "already open":
+     * close that session and open a fresh one, since transaction IDs would otherwise be out of step with it.
+     * If closing it fails at the transport level the connection is gone and that failure is thrown. A camera that
+     * keeps saying "already open" (it holds the session for another host or ignores CloseSession) is used as it is.
+     */
     suspend fun openSession() {
-        val res = transactRaw(PtpOperation(OpCode.OPEN_SESSION, listOf(sessionId)))
-        if (res.responseCode != ResponseCode.OK && res.responseCode != ResponseCode.SESSION_ALREADY_OPEN) {
+        var res = openOnce()
+        if (res.responseCode == ResponseCode.SESSION_ALREADY_OPEN) {
+            logger?.invoke("Camera still has a session open; closing it and opening a new one")
+            val closed = transactRaw(PtpOperation(OpCode.CLOSE_SESSION))
+            logger?.invoke("CloseSession of the stale session: response 0x%04X".format(closed.responseCode))
+            delay(REOPEN_DELAY_MS)
+            nextTid = 0
+            res = openOnce()
+            if (res.responseCode == ResponseCode.SESSION_ALREADY_OPEN) {
+                logger?.invoke("Camera keeps its session open after CloseSession; using it as it is")
+                return
+            }
+        }
+        if (res.responseCode != ResponseCode.OK) {
+            logger?.invoke("OpenSession failed, response 0x%04X".format(res.responseCode))
             throw PtpResponseException(res.responseCode, OpCode.OPEN_SESSION)
         }
+    }
+
+    /** One OpenSession; on "invalid transaction ID" the counter is moved ahead of the camera's and tried again. */
+    private suspend fun openOnce(): PtpResult {
+        var res = transactRaw(PtpOperation(OpCode.OPEN_SESSION, listOf(sessionId)))
+        var bumps = 0
+        while (res.responseCode == ResponseCode.INVALID_TRANSACTION_ID && bumps++ < MAX_TID_BUMPS) {
+            logger?.invoke("OpenSession: invalid transaction ID; skipping ahead")
+            nextTid += TID_BUMP
+            res = transactRaw(PtpOperation(OpCode.OPEN_SESSION, listOf(sessionId)))
+        }
+        return res
     }
 
     suspend fun closeSession() { transact(OpCode.CLOSE_SESSION) }
@@ -135,6 +166,9 @@ open class PtpSession(private val transport: PtpTransport, private val sessionId
         private const val BUSY_FIRST_DELAY_MS = 100L
         private const val BUSY_MAX_DELAY_MS = 1_000L
         private const val BUSY_RETRY_MS = 10_000L
+        private const val REOPEN_DELAY_MS = 100L
+        private const val MAX_TID_BUMPS = 3
+        private const val TID_BUMP = 10L
 
         /** Reads that are safe to repeat on DEVICE_BUSY. Capture, delete and set-property are never retried. */
         private val IDEMPOTENT_READS = setOf(

@@ -62,6 +62,11 @@ class CameraPrefs(context: Context) {
     /** Where to connect next: the saved camera, else the pre-upgrade values, else the Nikon_WU2_ pattern. */
     val wifiTarget: WifiTarget get() = saved?.target ?: legacyTarget ?: WifiTarget()
 
+    /** True once the user was asked for location so the camera's Wi-Fi name can be saved. */
+    var wifiNameAsked: Boolean
+        get() = prefs.getBoolean(KEY_WIFI_NAME_ASKED, false)
+        set(v) = prefs.edit().putBoolean(KEY_WIFI_NAME_ASKED, v).apply()
+
     /** How the last connection was made: "usb", or a [JoinMode] name. Empty if never connected. */
     var lastMethod: String
         get() = prefs.getString(KEY_METHOD, "") ?: ""
@@ -71,5 +76,6 @@ class CameraPrefs(context: Context) {
         const val KEY_METHOD = "last_method"
         const val KEY_GUID = "guid"
         const val KEY_SAVED = "saved_camera"
+        const val KEY_WIFI_NAME_ASKED = "wifi_name_asked"
     }
 }

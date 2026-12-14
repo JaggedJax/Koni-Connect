@@ -120,12 +120,13 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
 @Composable
-private fun Banner(text: String, action: String?, onAction: () -> Unit) {
+private fun Banner(text: String, action: String?, onAction: () -> Unit, dismiss: String? = null, onDismiss: () -> Unit = {}) {
     Row(
         Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer).padding(horizontal = 16.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(text, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSecondaryContainer)
+        if (dismiss != null) TextButton(onClick = onDismiss) { Text(dismiss) }
         if (action != null) TextButton(onClick = onAction) { Text(action) }
     }
 }
@@ -169,6 +170,21 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
         if (Build.VERSION.SDK_INT < 33 || vm.queue.prefs.notificationsAsked) return
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
         rationale = true
+    }
+    // Sync that was switched on before notifications mattered (an update) still needs the permission.
+    LaunchedEffect(Unit) { if (vm.queue.prefs.autoDownload) ensureNotifications() }
+    // Without location Android hides the camera network's name, so it can't be saved for exact reconnects. Asked once.
+    var askWifiName by remember(connection) {
+        mutableStateOf(
+            online && vm.wifiNameUnknown && !vm.cameraPrefs.wifiNameAsked &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED,
+        )
+    }
+    val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        askWifiName = false
+        vm.cameraPrefs.wifiNameAsked = true
+        if (ok) scope.launch { say(if (vm.rememberWifiName()) R.string.wifi_name_saved else R.string.wifi_name_unavailable) }
+        else say(R.string.wifi_name_denied)
     }
     var afterStorage by remember { mutableStateOf<(() -> Unit)?>(null) }
     val storagePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
@@ -351,6 +367,12 @@ fun GalleryScreen(serial: String, model: String, connection: ConnectionState, on
                 is ConnectionState.Disconnected -> Banner(stringResource(R.string.banner_disconnected, model), stringResource(R.string.reconnect), onReconnect)
                 else -> Unit
             }
+            if (askWifiName) Banner(
+                stringResource(R.string.wifi_name_banner), stringResource(R.string.wifi_name_allow),
+                { locationPermission.launch(Manifest.permission.ACCESS_FINE_LOCATION) },
+                dismiss = stringResource(R.string.not_now),
+                onDismiss = { askWifiName = false; vm.cameraPrefs.wifiNameAsked = true },
+            )
             Row(
                 Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -28,6 +28,7 @@ No ads, no tracking, no accounts, no Google services. The app talks only to your
 - Persistent, resumable download queue with automatic retries
 - "Download new" fetches only what isn't on the phone yet; previously saved files are detected
 - Optional auto-download on connect, with a file-type filter and a "taken on or after" date
+- Background sync: with auto-download on, new photos keep downloading while the phone is locked or put away, and an ongoing notification shows the sync status
 - Downloads pictures marked on the camera with *Select to send to smart device*, then clears the marks
 - Optional delete-from-camera after a successful download
 - Share or open downloaded files directly

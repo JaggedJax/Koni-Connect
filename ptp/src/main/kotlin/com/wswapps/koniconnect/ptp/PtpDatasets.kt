@@ -9,10 +9,17 @@ object DataType {
     const val UINT32 = 0x0006
     const val INT64 = 0x0007
     const val UINT64 = 0x0008
+    const val INT128 = 0x0009
+    const val UINT128 = 0x000A
+    /** Array types are the scalar type with this bit set. */
+    const val ARRAY = 0x4000
     const val STRING = 0xFFFF
 }
 
-/** Reads a scalar value of [dataType]: integers as [Long], strings as [String]. */
+/**
+ * Reads a value of [dataType]: integers as [Long], 128-bit integers as their 16 raw bytes, strings as [String],
+ * arrays as a [List] of their elements.
+ */
 fun PtpReader.readValue(dataType: Int): Any = when (dataType) {
     DataType.INT8 -> u8().toByte().toLong()
     DataType.UINT8 -> u8().toLong()
@@ -21,8 +28,15 @@ fun PtpReader.readValue(dataType: Int): Any = when (dataType) {
     DataType.INT32 -> i32().toLong()
     DataType.UINT32 -> u32()
     DataType.INT64, DataType.UINT64 -> u64()
+    DataType.INT128, DataType.UINT128 -> bytes(16)
     DataType.STRING -> ptpString()
-    else -> throw PtpException("Unsupported data type 0x%04X".format(dataType))
+    else -> if (dataType and DataType.ARRAY != 0 && dataType != DataType.STRING && (dataType xor DataType.ARRAY) in DataType.INT8..DataType.UINT128) {
+        val n = u32()
+        if (n > remaining) throw PtpException("Array of $n elements in $remaining bytes")
+        List(n.toInt()) { readValue(dataType xor DataType.ARRAY) }
+    } else {
+        throw PtpException("Unsupported data type 0x%04X".format(dataType))
+    }
 }
 
 /** Encodes a scalar value for SetDevicePropValue. */

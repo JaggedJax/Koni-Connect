@@ -61,6 +61,9 @@ data class DownloadState(
     val paused: Boolean = false,
     /** URI of the file saved last, for the notification's Open action. */
     val lastSaved: String? = null,
+    /** Files transferred since the app started (not reset between runs), and when the last one finished. */
+    val savedTotal: Int = 0,
+    val lastSavedAt: Long = 0,
     @StringRes val error: Int? = null,
 )
 
@@ -469,7 +472,13 @@ class DownloadQueue(
         val savedSize = if (skipped) -1L else withContext(Dispatchers.IO) { saver.sizeOf(uri) }
         uris[item.key] = uri.toString()
         _downloaded.update { it + item.key }
-        _state.update { it.copy(completed = it.completed + 1, lastSaved = uri.toString()) }
+        _state.update {
+            it.copy(
+                completed = it.completed + 1, lastSaved = uri.toString(),
+                savedTotal = it.savedTotal + if (skipped) 0 else 1,
+                lastSavedAt = if (skipped) it.lastSavedAt else System.currentTimeMillis(),
+            )
+        }
         complete(job, uri)
         if (job.fromCamera) notifyCamera(item, start = false)
         if (prefs.deleteAfter && job.fromBulk && !job.fromCamera && !skipped) {

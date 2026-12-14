@@ -30,6 +30,16 @@ class PropListTest {
     @Test fun truncatedDataFails() {
         assertFailsWith<PtpException> { PropList.parse(PtpWriter().u32(2).u32(1).toByteArray()) }
     }
+
+    @Test fun skips128BitAndArrayValues() {
+        val data = PtpWriter()
+            .u32(3)
+            .elem(7, 0xDC41, DataType.UINT128) { bytes(ByteArray(16) { it.toByte() }) }
+            .elem(7, 0xDC99, DataType.ARRAY or DataType.UINT16) { u32(2); u16(1); u16(2) }
+            .elem(7, 0xDC07, DataType.STRING) { ptpString("DSC_0001.JPG") }
+            .toByteArray()
+        assertEquals("DSC_0001.JPG", PropList.parse(data).single().filename)
+    }
 }
 
 class NormalizeDateTest {

@@ -1,5 +1,6 @@
 package com.wswapps.koniconnect
 
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.hardware.usb.UsbDevice
@@ -52,6 +53,9 @@ class MainActivity : ComponentActivity() {
         if (intent?.action != UsbManager.ACTION_USB_DEVICE_ATTACHED) return
         val device = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
         else @Suppress("DEPRECATION") intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
-        device?.let { (application as KoniConnectApplication).connectionManager.connectUsb(it) }
+        // An attach intent replayed when the task is reopened can name a camera that has since been unplugged.
+        val usb = getSystemService(Context.USB_SERVICE) as UsbManager
+        device?.takeIf { usb.deviceList.containsKey(it.deviceName) }
+            ?.let { (application as KoniConnectApplication).connectionManager.connectUsb(it) }
     }
 }
