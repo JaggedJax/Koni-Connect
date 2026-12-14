@@ -56,6 +56,7 @@ import com.wswapps.koniconnect.camera.JoinMode
 import com.wswapps.koniconnect.camera.NearbyNetwork
 import com.wswapps.koniconnect.camera.WifiTarget
 import com.wswapps.koniconnect.camera.errorMessage
+import com.wswapps.koniconnect.camera.troubleshootingTips
 
 /** Connect screen: one saved-camera button, a system-picker button, an optional nearby list, and an Advanced section. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -68,6 +69,7 @@ fun ConnectScreen(state: ConnectionState, manager: CameraConnectionManager, onSe
     val canJoin = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
     var usbChecks by remember { mutableStateOf(0) }
     val usbEpoch by manager.usbEpoch.collectAsState()
+    val usbFailed = remember(state) { manager.isUsb }
     val usbCamera = remember(state, usbChecks, usbEpoch) { manager.findUsbCamera() }
 
     var advanced by rememberSaveable { mutableStateOf(false) }
@@ -143,7 +145,14 @@ fun ConnectScreen(state: ConnectionState, manager: CameraConnectionManager, onSe
             }
 
             (state as? ConnectionState.Disconnected)?.cause?.let { cause ->
-                Text(stringResource(errorMessage(cause)), color = MaterialTheme.colorScheme.error)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(stringResource(errorMessage(cause)), color = MaterialTheme.colorScheme.error)
+                    val tips = troubleshootingTips(cause, usbFailed)
+                    if (tips.isNotEmpty()) {
+                        Text(stringResource(R.string.tips_title), style = MaterialTheme.typography.titleSmall)
+                        tips.forEach { Text("• " + stringResource(it), style = MaterialTheme.typography.bodyMedium) }
+                    }
+                }
             }
 
             if (saved != null) {
