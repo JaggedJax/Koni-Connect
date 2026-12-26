@@ -166,6 +166,7 @@
     <string name="err_not_on_card">No longer on the camera.</string>
     <string name="sync_file_progress">%1$s · %2$d of %3$d</string>
     <string name="sync_bytes">%1$s of %2$s</string>
+    <string name="sync_held">Downloads paused while Remote is open</string>
     <string name="sync_paused">Downloads paused · %1$d waiting</string>
     <string name="sync_storage_full">Phone storage is full · %1$d waiting</string>
     <string name="queue_title">Downloads</string>

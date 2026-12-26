@@ -43,6 +43,7 @@ val DownloadState.showsSyncBar: Boolean get() = active || paused || failedFiles 
 @Composable
 fun SyncBar(queue: DownloadQueue, modifier: Modifier = Modifier) {
     val dl by queue.state.collectAsState()
+    val held by queue.remoteActive.collectAsState()
     val rows by queue.rows.collectAsState()
     val context = LocalContext.current
     var sheet by rememberSaveable { mutableStateOf(false) }
@@ -53,6 +54,7 @@ fun SyncBar(queue: DownloadQueue, modifier: Modifier = Modifier) {
         Row(Modifier.padding(start = 16.dp, top = 6.dp, bottom = 6.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 when {
+                    dl.active && held -> Text(stringResource(R.string.sync_held), style = MaterialTheme.typography.bodyMedium)
                     dl.active -> {
                         if (dl.fromCamera > 0) Text(
                             pluralStringResource(R.plurals.sync_from_camera, dl.fromCamera, dl.fromCamera),

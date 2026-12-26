@@ -170,7 +170,7 @@ open class PtpSession(private val transport: PtpTransport, private val sessionId
         private const val MAX_TID_BUMPS = 3
         private const val TID_BUMP = 10L
 
-        /** Reads that are safe to repeat on DEVICE_BUSY. Capture, delete and set-property are never retried. */
+        /** Reads that are safe to repeat on DEVICE_BUSY. Capture, delete and set-property are never retried here. */
         private val IDEMPOTENT_READS = setOf(
             OpCode.GET_OBJECT_INFO, OpCode.GET_THUMB, OpCode.GET_PARTIAL_OBJECT, OpCode.NIKON_GET_PARTIAL_OBJECT_EX,
             OpCode.GET_STORAGE_IDS, OpCode.GET_STORAGE_INFO, OpCode.GET_OBJECT_HANDLES,

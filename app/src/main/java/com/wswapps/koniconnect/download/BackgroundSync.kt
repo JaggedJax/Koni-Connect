@@ -110,6 +110,7 @@ class BackgroundSync(
     private suspend fun catchUp(c: PtpIpClient) {
         while (caughtUp.get() !== c) {
             try {
+                queue.awaitRemoteClosed()
                 keepAwake.hold {
                     val (items, complete) = withContext(PtpPriority.LISTING) { listCard(c) }
                     queue.offerListing(c, items, complete)

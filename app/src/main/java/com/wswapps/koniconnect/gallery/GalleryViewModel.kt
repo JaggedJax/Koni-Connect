@@ -197,6 +197,8 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         eventsApplied = false
         eventsDuringLoad = false
         job = viewModelScope.launch {
+            // Listing the card can hold the camera for many seconds.
+            queue.awaitRemoteClosed()
             nikon.keepAwake.hold {
                 queue.attach(serial)
                 val cached = withContext(Dispatchers.IO) { db.load(serial) }

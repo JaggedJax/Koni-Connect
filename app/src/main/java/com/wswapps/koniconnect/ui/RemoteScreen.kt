@@ -84,11 +84,18 @@ fun RemoteScreen(onBack: () -> Unit, keepScreenOn: Boolean, online: Boolean = tr
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) vm.stopLive() }
+        val observer = LifecycleEventObserver { _, e ->
+            when (e) {
+                Lifecycle.Event.ON_START -> vm.setVisible(true)
+                Lifecycle.Event.ON_STOP -> { vm.stopLive(); vm.setVisible(false) }
+                else -> Unit
+            }
+        }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             vm.stopLive()
+            vm.setVisible(false)
         }
     }
 

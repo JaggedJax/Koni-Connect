@@ -50,6 +50,23 @@ class NikonCamera(val session: PtpSession) {
         throw PtpException("Camera still busy after $retries polls")
     }
 
+    /** Repeats an operation the camera turned away as busy (so it did not run) for up to [waitMs]; returns the last result. */
+    private suspend fun retryWhileBusy(op: PtpOperation, waitMs: Long = BUSY_WAIT_MS): PtpResult {
+        var waited = 0L
+        while (true) {
+            val res = session.transactRaw(op)
+            if (res.responseCode != ResponseCode.DEVICE_BUSY || waited >= waitMs) return res
+            delay(BUSY_POLL_MS)
+            waited += BUSY_POLL_MS
+        }
+    }
+
+    private fun PtpResult.orThrow(op: Int) {
+        if (responseCode == ResponseCode.OK) return
+        PtpSession.logger?.invoke("PTP op 0x%04X failed, response 0x%04X".format(op, responseCode))
+        throw PtpResponseException(responseCode, op)
+    }
+
     /** Polls CheckEvent (0x90C7): u16 count, then count × (u16 code, u32 param). */
     suspend fun checkEvents(): List<PtpEvent> {
         val data = session.transact(OpCode.NIKON_CHECK_EVENT).data ?: return emptyList()
@@ -65,7 +82,7 @@ class NikonCamera(val session: PtpSession) {
 
     /** Starts live view and waits until the camera is ready to serve frames. */
     suspend fun startLiveView() {
-        session.transact(OpCode.NIKON_START_LIVE_VIEW)
+        retryWhileBusy(PtpOperation(OpCode.NIKON_START_LIVE_VIEW)).orThrow(OpCode.NIKON_START_LIVE_VIEW)
         deviceReady()
     }
 
@@ -89,15 +106,15 @@ class NikonCamera(val session: PtpSession) {
         session.transact(OpCode.NIKON_INITIATE_CAPTURE_REC_IN_SDRAM, 0xFFFFFFFFL)
     }
 
-    /** Shoots to the memory card (InitiateCapture 0,0) and waits until the camera is ready again. */
-    suspend fun captureToCard() {
-        session.transact(OpCode.INITIATE_CAPTURE, 0, 0)
+    /** Shoots to the memory card (InitiateCapture 0,0), waiting up to [busyWaitMs] for a busy camera, until it is ready again. */
+    suspend fun captureToCard(busyWaitMs: Long = BUSY_WAIT_MS) {
+        retryWhileBusy(PtpOperation(OpCode.INITIATE_CAPTURE, listOf(0, 0)), busyWaitMs).orThrow(OpCode.INITIATE_CAPTURE)
         deviceReady(retries = 200)
     }
 
     /** Runs AfDrive; false when the camera could not focus. */
     suspend fun autofocus(): Boolean {
-        val res = session.transactRaw(PtpOperation(OpCode.NIKON_AF_DRIVE))
+        val res = retryWhileBusy(PtpOperation(OpCode.NIKON_AF_DRIVE))
         if (res.responseCode != ResponseCode.OK) return false
         return try {
             deviceReady()
@@ -105,5 +122,10 @@ class NikonCamera(val session: PtpSession) {
         } catch (e: PtpResponseException) {
             false
         }
+    }
+
+    private companion object {
+        const val BUSY_WAIT_MS = 5_000L
+        const val BUSY_POLL_MS = 200L
     }
 }

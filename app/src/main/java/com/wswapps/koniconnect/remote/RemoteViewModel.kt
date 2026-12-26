@@ -24,7 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -50,11 +50,14 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private val client: PtpIpClient? get() = manager.client
 
     private val queue = (app as KoniConnectApplication).downloadQueue
+    private val visible = MutableStateFlow(false)
+
+    fun setVisible(on: Boolean) { visible.value = on }
 
     init {
-        // Downloads wait while live view owns the camera.
+        // Downloads wait while the user is shooting.
         viewModelScope.launch {
-            _state.map { it.liveOn }.distinctUntilChanged().collect { queue.liveViewActive.value = it }
+            combine(visible, _state.map { it.liveOn }) { v, live -> v || live }.collect { queue.remoteActive.value = it }
         }
         viewModelScope.launch {
             // Re-bind to the current client so events survive a reconnect.
@@ -120,7 +123,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     fun capture() = run {
         val camera = c().camera
         try {
-            camera.captureToCard()
+            // In live view "busy" can be a refusal, so fall through to the pause below sooner.
+            if (_state.value.liveOn) camera.captureToCard(busyWaitMs = 1_000) else camera.captureToCard()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -230,7 +234,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
-        queue.liveViewActive.value = false
+        queue.remoteActive.value = false
         liveJob?.cancel()
         val camera = client?.camera
         if (_state.value.liveOn && camera != null) {
