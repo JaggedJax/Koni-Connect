@@ -1,7 +1,9 @@
 package com.wswapps.koniconnect.ptp
 
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -62,6 +64,24 @@ class NikonCameraRemoteTest {
         val e = assertFailsWith<PtpResponseException> { NikonCamera(PtpSession(t)).captureToCard(busyWaitMs = 1_000) }
         assertEquals(ResponseCode.DEVICE_BUSY, e.code)
         assertEquals(6, t.ops.size)
+    }
+
+    @Test fun cancelledCaptureStopsRetrying() = runTest {
+        val t = ScriptedTransport { PtpResult(ResponseCode.DEVICE_BUSY) }
+        val job = launch { NikonCamera(PtpSession(t)).captureToCard() }
+        testScheduler.advanceTimeBy(500)
+        job.cancelAndJoin()
+        val sent = t.ops.size
+        testScheduler.advanceTimeBy(10_000)
+        assertEquals(sent, t.ops.size)
+    }
+
+    /** RemoteViewModel shoots again only after a refused InitiateCapture, so a long exposure must not look like one. */
+    @Test fun longExposureTimeoutIsNotARefusal() = runTest {
+        val t = ScriptedTransport { PtpResult(if (it.code == OpCode.INITIATE_CAPTURE) ResponseCode.OK else ResponseCode.DEVICE_BUSY) }
+        val e = assertFailsWith<PtpException> { NikonCamera(PtpSession(t)).captureToCard() }
+        assertFalse(e is PtpResponseException)
+        assertEquals(1, t.ops.count { it.code == OpCode.INITIATE_CAPTURE })
     }
 
     @Test fun captureIsNotRepeatedOnOtherErrors() = runTest {

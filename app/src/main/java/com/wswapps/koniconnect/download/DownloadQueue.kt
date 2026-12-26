@@ -136,7 +136,7 @@ class DownloadQueue(
     /** Keys of items already saved for the attached camera. */
     val downloaded: StateFlow<Set<String>> = _downloaded.asStateFlow()
 
-    /** Set while the Remote screen is visible; transfers and card listings pause, even mid-file, until it closes. */
+    /** Set while the Remote screen is visible; transfers and card listings pause at the next operation until it closes. */
     val remoteActive = MutableStateFlow(false)
 
     init {

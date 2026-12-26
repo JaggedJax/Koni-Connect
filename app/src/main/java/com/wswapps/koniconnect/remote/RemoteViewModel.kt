@@ -12,12 +12,17 @@ import com.wswapps.koniconnect.KoniConnectApplication
 import com.wswapps.koniconnect.ptp.DevicePropCode
 import com.wswapps.koniconnect.ptp.DevicePropDesc
 import com.wswapps.koniconnect.ptp.EventCode
+import com.wswapps.koniconnect.ptp.OpCode
 import com.wswapps.koniconnect.ptp.PtpIpClient
+import com.wswapps.koniconnect.ptp.PtpResponseException
 import com.wswapps.koniconnect.ptp.REMOTE_PROPS
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +31,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -42,6 +48,7 @@ data class RemoteState(
     val frameTick: Int = 0,
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private val manager = (app as KoniConnectApplication).connectionManager
     private val _state = MutableStateFlow(RemoteState())
@@ -52,12 +59,27 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private val queue = (app as KoniConnectApplication).downloadQueue
     private val visible = MutableStateFlow(false)
 
-    fun setVisible(on: Boolean) { visible.value = on }
+    /** The action started by [run]; cancelled when the user leaves so it can't shoot or start live view afterwards. */
+    private var action: Job? = null
+
+    fun onScreenShown() { visible.value = true }
+
+    /** [recreating] is a configuration change such as rotation: the screen comes straight back, so the action goes on. */
+    fun onScreenHidden(recreating: Boolean) {
+        visible.value = false
+        val pending = if (recreating) null else action
+        viewModelScope.launch {
+            pending?.cancelAndJoin()
+            stopLiveInternal()
+        }
+    }
 
     init {
         // Downloads wait while the user is shooting.
         viewModelScope.launch {
-            combine(visible, _state.map { it.liveOn }) { v, live -> v || live }.collect { queue.remoteActive.value = it }
+            // Held a moment longer so rotating the phone doesn't let a transfer or listing slip in.
+            val shown = visible.transformLatest { if (!it) delay(HIDE_DELAY_MS); emit(it) }
+            combine(shown, _state.map { it.liveOn }) { v, live -> v || live }.collect { queue.remoteActive.value = it }
         }
         viewModelScope.launch {
             // Re-bind to the current client so events survive a reconnect.
@@ -125,16 +147,15 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         try {
             // In live view "busy" can be a refusal, so fall through to the pause below sooner.
             if (_state.value.liveOn) camera.captureToCard(busyWaitMs = 1_000) else camera.captureToCard()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!_state.value.liveOn) throw e
+        } catch (e: PtpResponseException) {
+            // Only a refused shutter is tried again; any later failure means the picture was already taken.
+            if (!_state.value.liveOn || e.opCode != OpCode.INITIATE_CAPTURE) throw e
             // Some bodies can't shoot during live view: pause it, shoot, resume.
             stopLiveInternal()
             try {
                 camera.captureToCard()
             } finally {
-                runCatching { startLiveInternal() }
+                if (currentCoroutineContext().isActive) runCatching { startLiveInternal() }
             }
         }
     }
@@ -156,10 +177,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val camera = c().camera
         try {
             camera.startLiveView()
-        } catch (e: CancellationException) {
-            throw e
         } catch (e: Exception) {
-            runCatching { camera.endLiveView() }
+            // Also when cancelled: the camera may have started already.
+            withContext(NonCancellable) { runCatching { camera.endLiveView() } }
             throw e
         }
         _state.update { it.copy(liveOn = true) }
@@ -254,7 +274,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private fun run(block: suspend () -> Unit) {
         if (_state.value.busy) return
         _state.update { it.copy(busy = true, message = null, focusFailed = false) }
-        viewModelScope.launch {
+        action = viewModelScope.launch {
             try {
                 block()
             } catch (e: CancellationException) {
@@ -266,5 +286,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(busy = false) }
             }
         }
+    }
+
+    private companion object {
+        const val HIDE_DELAY_MS = 1_500L
     }
 }

@@ -145,7 +145,9 @@ class BackgroundSync(
         }
         val live = LinkedHashMap<String, CardItem>()
         var skipped = 0
+        queue.awaitRemoteClosed()
         for ((storage, handle) in browser.listHandles()) {
+            queue.awaitRemoteClosed()
             val item = try {
                 browser.item(storage, handle)
             } catch (e: PtpResponseException) {
