@@ -1,0 +1,2 @@
+- Downloads pause while the Remote screen is open, so live view and the shutter respond
+- Remote actions wait and retry when the camera is busy
