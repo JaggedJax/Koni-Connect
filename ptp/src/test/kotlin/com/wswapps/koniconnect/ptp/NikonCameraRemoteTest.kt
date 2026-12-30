@@ -1,10 +1,13 @@
 package com.wswapps.koniconnect.ptp
 
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -44,6 +47,47 @@ class NikonCameraRemoteTest {
         NikonCamera(PtpSession(t)).captureToCard()
         assertEquals(PtpOperation(OpCode.INITIATE_CAPTURE, listOf(0L, 0L)), t.ops[0])
         assertEquals(OpCode.NIKON_DEVICE_READY, t.ops[1].code)
+    }
+
+    @Test fun remoteActionsRetryWhileBusy() = runTest {
+        val actions = listOf<suspend (NikonCamera) -> Unit>({ it.captureToCard() }, { it.startLiveView() }, { assertTrue(it.autofocus()) })
+        for (action in actions) {
+            var n = 0
+            val t = ScriptedTransport { PtpResult(if (++n < 4) ResponseCode.DEVICE_BUSY else ResponseCode.OK) }
+            action(NikonCamera(PtpSession(t)))
+            assertEquals(4, t.ops.count { it == t.ops[0] })
+        }
+    }
+
+    @Test fun captureGivesUpWhenStillBusy() = runTest {
+        val t = ScriptedTransport { PtpResult(ResponseCode.DEVICE_BUSY) }
+        val e = assertFailsWith<PtpResponseException> { NikonCamera(PtpSession(t)).captureToCard(busyWaitMs = 1_000) }
+        assertEquals(ResponseCode.DEVICE_BUSY, e.code)
+        assertEquals(6, t.ops.size)
+    }
+
+    @Test fun cancelledCaptureStopsRetrying() = runTest {
+        val t = ScriptedTransport { PtpResult(ResponseCode.DEVICE_BUSY) }
+        val job = launch { NikonCamera(PtpSession(t)).captureToCard() }
+        testScheduler.advanceTimeBy(500)
+        job.cancelAndJoin()
+        val sent = t.ops.size
+        testScheduler.advanceTimeBy(10_000)
+        assertEquals(sent, t.ops.size)
+    }
+
+    /** RemoteViewModel shoots again only after a refused InitiateCapture, so a long exposure must not look like one. */
+    @Test fun longExposureTimeoutIsNotARefusal() = runTest {
+        val t = ScriptedTransport { PtpResult(if (it.code == OpCode.INITIATE_CAPTURE) ResponseCode.OK else ResponseCode.DEVICE_BUSY) }
+        val e = assertFailsWith<PtpException> { NikonCamera(PtpSession(t)).captureToCard() }
+        assertFalse(e is PtpResponseException)
+        assertEquals(1, t.ops.count { it.code == OpCode.INITIATE_CAPTURE })
+    }
+
+    @Test fun captureIsNotRepeatedOnOtherErrors() = runTest {
+        val t = ScriptedTransport { PtpResult(ResponseCode.GENERAL_ERROR) }
+        assertFailsWith<PtpResponseException> { NikonCamera(PtpSession(t)).captureToCard() }
+        assertEquals(1, t.ops.size)
     }
 
     @Test fun autofocusReportsFailure() = runTest {

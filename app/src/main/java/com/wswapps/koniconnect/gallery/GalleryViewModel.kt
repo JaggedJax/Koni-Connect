@@ -197,6 +197,8 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         eventsApplied = false
         eventsDuringLoad = false
         job = viewModelScope.launch {
+            // Listing the card can hold the camera for many seconds.
+            queue.awaitRemoteClosed()
             nikon.keepAwake.hold {
                 queue.attach(serial)
                 val cached = withContext(Dispatchers.IO) { db.load(serial) }
@@ -285,12 +287,14 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             }
             AppLog.add("GetObjectPropList not usable, listing object by object")
         }
+        queue.awaitRemoteClosed()
         val handles = browser.listHandles()
         _state.update { it.copy(total = handles.size) }
         val live = LinkedHashMap<String, CardItem>()
         val page = ArrayList<CardItem>()
         var skipped = 0
         for ((i, pair) in handles.withIndex()) {
+            queue.awaitRemoteClosed()
             // A refused object (still busy after retries, bad handle) is skipped; a dead link aborts the listing.
             val item = try {
                 browser.item(pair.first, pair.second)

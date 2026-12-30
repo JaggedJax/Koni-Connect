@@ -110,6 +110,7 @@ class BackgroundSync(
     private suspend fun catchUp(c: PtpIpClient) {
         while (caughtUp.get() !== c) {
             try {
+                queue.awaitRemoteClosed()
                 keepAwake.hold {
                     val (items, complete) = withContext(PtpPriority.LISTING) { listCard(c) }
                     queue.offerListing(c, items, complete)
@@ -144,7 +145,9 @@ class BackgroundSync(
         }
         val live = LinkedHashMap<String, CardItem>()
         var skipped = 0
+        queue.awaitRemoteClosed()
         for ((storage, handle) in browser.listHandles()) {
+            queue.awaitRemoteClosed()
             val item = try {
                 browser.item(storage, handle)
             } catch (e: PtpResponseException) {

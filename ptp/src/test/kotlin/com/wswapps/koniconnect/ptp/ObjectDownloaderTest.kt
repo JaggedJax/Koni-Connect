@@ -2,7 +2,10 @@ package com.wswapps.koniconnect.ptp
 
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -62,6 +65,22 @@ class ObjectDownloaderTest {
     @Test fun resumeNeedsKnownSize() = runTest {
         val dl = ObjectDownloader(PtpSession(FileTransport(ByteArray(10))))
         assertFailsWith<IllegalArgumentException> { dl.download(1, 0, ByteArrayOutputStream(), startOffset = 5) }
+    }
+
+    @Test fun gatePausesBetweenRanges() = runTest {
+        val t = FileTransport(file)
+        val out = ByteArrayOutputStream()
+        val open = MutableStateFlow(true)
+        val job = launch {
+            ObjectDownloader(PtpSession(t), rangeSize = 300, chunked = true, gate = { open.first { it } })
+                .download(1, 1000, out, onProgress = { d, _ -> if (d == 600L) open.value = false })
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals(2, t.partialCalls)
+        open.value = true
+        job.join()
+        assertEquals(4, t.partialCalls)
+        assertContentEquals(file, out.toByteArray())
     }
 
     @Test fun chunkedUsesRangesForSmallFiles() = runTest {

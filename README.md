@@ -38,6 +38,7 @@ No ads, no tracking, no accounts, no Google services. The app talks only to your
 - Live view with touch-to-focus
 - Change exposure settings the camera reports as adjustable (exposure mode, aperture, shutter speed, ISO, exposure compensation, white balance, focus mode)
 - Last-shot preview
+- Downloads pause while the Remote screen is open and continue where they left off afterwards
 
 **Other**
 - Light, dark and system themes

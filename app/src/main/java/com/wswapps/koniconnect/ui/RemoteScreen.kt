@@ -1,6 +1,7 @@
 package com.wswapps.koniconnect.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -82,13 +83,20 @@ fun RemoteScreen(onBack: () -> Unit, keepScreenOn: Boolean, online: Boolean = tr
         onDispose { if (on) view.keepScreenOn = false }
     }
 
+    val activity = LocalActivity.current
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) vm.stopLive() }
+        val observer = LifecycleEventObserver { _, e ->
+            when (e) {
+                Lifecycle.Event.ON_START -> vm.onScreenShown()
+                Lifecycle.Event.ON_STOP -> vm.onScreenHidden(activity?.isChangingConfigurations == true)
+                else -> Unit
+            }
+        }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            vm.stopLive()
+            vm.onScreenHidden(activity?.isChangingConfigurations == true)
         }
     }
 

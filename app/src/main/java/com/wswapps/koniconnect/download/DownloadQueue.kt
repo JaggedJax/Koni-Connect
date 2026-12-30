@@ -136,8 +136,8 @@ class DownloadQueue(
     /** Keys of items already saved for the attached camera. */
     val downloaded: StateFlow<Set<String>> = _downloaded.asStateFlow()
 
-    /** Set by the Remote screen while live view runs; transfers wait for it to end. */
-    val liveViewActive = MutableStateFlow(false)
+    /** Set while the Remote screen is visible; transfers and card listings pause at the next operation until it closes. */
+    val remoteActive = MutableStateFlow(false)
 
     init {
         scope.launch {
@@ -340,7 +340,7 @@ class DownloadQueue(
                 keepAwake.hold {
                     while (!stopped) {
                         if (!awaitConnection()) break
-                        liveViewActive.first { !it }
+                        awaitRemoteClosed()
                         val task = nextTask() ?: break
                         process(task)
                     }
@@ -353,6 +353,8 @@ class DownloadQueue(
             }
         }
     }
+
+    suspend fun awaitRemoteClosed() { remoteActive.first { !it } }
 
     /** Waits out a reconnect; false if the connection was given up. */
     private suspend fun awaitConnection(): Boolean =
@@ -403,8 +405,9 @@ class DownloadQueue(
         activeKey = job.key
         _state.update { it.copy(current = item.filename, currentKey = item.key, done = 0, total = item.size) }
         publish()
+        val client = manager.client
         try {
-            val client = manager.client ?: throw IllegalStateException("Camera disconnected")
+            if (client == null) throw IllegalStateException("Camera disconnected")
             val serial = client.deviceInfo.serialNumber
             attach(serial)
             if (item.size > 0) {
@@ -435,7 +438,7 @@ class DownloadQueue(
                 FileOutputStream(part, true).use { out ->
                     if (have < item.size || item.size <= 0) {
                         _state.update { it.copy(done = have, total = item.size) }
-                        ObjectDownloader(client.session, chunked = !manager.isUsb).download(item.handle, item.size, out, have) { d, t ->
+                        ObjectDownloader(client.session, chunked = !manager.isUsb, gate = ::awaitRemoteClosed).download(item.handle, item.size, out, have) { d, t ->
                             _state.update { it.copy(done = d, total = t) }
                         }
                     }
@@ -460,7 +463,8 @@ class DownloadQueue(
             if (tasks.none { it === job }) job.result?.cancel()
             throw e
         } catch (e: Exception) {
-            if (droppedDuringReconnect(e) || manager.state.value !is ConnectionState.Connected) {
+            // A different client means the link dropped and came back while the transfer was paused.
+            if (manager.client !== client || droppedDuringReconnect(e) || manager.state.value !is ConnectionState.Connected) {
                 AppLog.add("Download paused by connection loss: ${item.filename}: $e")
                 return
             }
